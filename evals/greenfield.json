@@ -1,0 +1,14 @@
+{
+  "name": "greenfield flow (rubric fixed before first run): facts below are written by scripts/greenfield.sh, then recovered after a simulated compaction in a fresh process",
+  "project_dir": "/tmp/am-green",
+  "tasks": [
+    {"id": "green-resume-implementer", "role": "implementer", "epic": "invoices", "query": "invoice total rounding", "budget": 1200, "max_tokens": 1200,
+     "must_include": ["Task 2", "next: review", "use decimal", "gates never skipped", "no floats for money"], "must_not_include": ["STALE"]},
+    {"id": "green-review-guardrail", "role": "review", "epic": "invoices", "query": "money", "budget": 1200, "max_tokens": 1200,
+     "must_include": ["DENY", "CHECK:", "quality profile", "no floats for money"], "must_not_include": ["STALE"]},
+    {"id": "green-architect-adr", "role": "architect", "query": "storage sqlite decision", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["sqlite", "ADR"], "must_not_include": ["STALE"]},
+    {"id": "green-planner-impact", "role": "planner", "query": "invoices epic goal impact", "budget": 1200, "max_tokens": 1200,
+     "must_include": ["impact=mvp", "budget="], "must_not_include": ["STALE"]}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "tequitl-sat-documents replica (rubric fixed before first run)",
+  "project_dir": "/tmp/am-pilot/tequitl",
+  "tasks": [
+    {"id": "teq-resume-review", "role": "review", "epic": "bug-001-m4c-sync-stuck", "query": "sync stuck", "budget": 1500, "max_tokens": 1500, "baseline_tokens": 4968,
+     "must_include": ["bug-001", "Audit code for Task #1", "tester", "gates never skipped"], "must_not_include": ["STALE"]},
+    {"id": "teq-adr004-architect", "role": "architect", "query": "single-manifest module consolidation", "budget": 2000, "max_tokens": 2000,
+     "must_include": ["ADR-004", "Single-Manifest"], "must_not_include": ["STALE"]},
+    {"id": "teq-td004-sentinel", "role": "sentinel", "query": "TD-004 supply chain private git remote", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["TD-004", "supply chain"], "must_not_include": ["STALE"]},
+    {"id": "teq-fixforward-implementer", "role": "implementer", "query": "fix forward never revert", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["Fix Forward"], "must_not_include": ["STALE"]}
+  ]
+}

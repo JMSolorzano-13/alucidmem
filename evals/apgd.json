@@ -1,0 +1,14 @@
+{
+  "name": "apgd_temp replica (rubric fixed before first run; ground truth from .sdd-skill sources)",
+  "project_dir": "/tmp/am-pilot/apgd",
+  "tasks": [
+    {"id": "apgd-resume-implementer", "role": "implementer", "epic": "bug-002-w5k-payment-receipt-getattr", "query": "payment receipt pre-migration", "budget": 1500, "max_tokens": 1500, "baseline_tokens": 12673,
+     "must_include": ["KeyError", "pre-migration", "tester", "gates never skipped"], "must_not_include": ["STALE"]},
+    {"id": "apgd-adr013-architect", "role": "architect", "query": "primary QWeb templates conflict l10n_mx_edi standalone", "budget": 2000, "max_tokens": 2000,
+     "must_include": ["ADR-013", "standalone"], "must_not_include": ["STALE"]},
+    {"id": "apgd-naming-implementer", "role": "implementer", "query": "module naming snake_case hyphens", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["snake_case", "hyphens"], "must_not_include": ["STALE"]},
+    {"id": "apgd-spec010-planner", "role": "planner", "query": "Timbrar Pago CFDI stamp payments", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["Timbrar Pago CFDI"], "must_not_include": ["STALE"]}
+  ]
+}

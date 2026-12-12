@@ -1,0 +1,12 @@
+{
+  "name": "go-sat-carta replica (rubric fixed before first run)",
+  "project_dir": "/tmp/am-pilot/gosat",
+  "tasks": [
+    {"id": "gosat-adr001-architect", "role": "architect", "query": "GoFiber backend stack", "budget": 2000, "max_tokens": 2000, "baseline_tokens": 3797,
+     "must_include": ["ADR-001", "GoFiber"], "must_not_include": ["STALE"]},
+    {"id": "gosat-adr002-architect", "role": "architect", "query": "PostgreSQL pgx no ORM", "budget": 2000, "max_tokens": 2000,
+     "must_include": ["ADR-002", "pgx"], "must_not_include": ["STALE"]},
+    {"id": "gosat-adr003-sentinel", "role": "sentinel", "query": "Ollama local LLM provider", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["ADR-003", "Ollama"], "must_not_include": ["STALE"]}
+  ]
+}

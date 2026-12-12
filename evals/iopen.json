@@ -1,0 +1,12 @@
+{
+  "name": "code_iopendeployer replica (rubric fixed before first run)",
+  "project_dir": "/tmp/am-pilot/iopen",
+  "tasks": [
+    {"id": "iopen-resume-review", "role": "review", "epic": "bug-010-p2w-partner-vat-anchor", "query": "ancla res.partner", "budget": 1500, "max_tokens": 1500, "baseline_tokens": 9806,
+     "must_include": ["bug-010", "ancla res.partner", "tester", "gates never skipped"], "must_not_include": ["STALE"]},
+    {"id": "iopen-adr001-architect", "role": "architect", "query": "arquitectura dual flask api odoo module", "budget": 2000, "max_tokens": 2000,
+     "must_include": ["ADR-001", "Dual"], "must_not_include": ["STALE"]},
+    {"id": "iopen-isolation-implementer", "role": "implementer", "query": "aislamiento de codigo solo modificar fapi fa_portal", "budget": 1500, "max_tokens": 1500,
+     "must_include": ["fapi", "fa_portal"], "must_not_include": ["STALE"]}
+  ]
+}
