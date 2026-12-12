@@ -112,6 +112,12 @@ func tools() []tool {
 			func(a *app.App, g map[string]any) (string, error) {
 				return a.CodeFind(str(g, "pattern"), num(g, "limit", 20))
 			}},
+		{"code_refs", "References of a name by file with enclosing symbol. See coverage line.", schema([]string{"name"}, map[string]any{
+			"name": s("name or Type.name")}), read,
+			func(a *app.App, g map[string]any) (string, error) { return a.CodeRefs(str(g, "name"), 60) }},
+		{"code_callers", "Call sites of a name. See coverage line.", schema([]string{"name"}, map[string]any{
+			"name": s("name or Type.name")}), read,
+			func(a *app.App, g map[string]any) (string, error) { return a.CodeCallers(str(g, "name"), 60) }},
 		{"code_outline", "Symbols of one file in source order.", schema([]string{"path"}, map[string]any{"path": s("repo-relative path")}), read,
 			func(a *app.App, g map[string]any) (string, error) { return a.CodeOutline(str(g, "path")) }},
 		{"mem_save", "Save or update a context record (topic_key upserts). Needs owner.", schema([]string{"type", "topic", "body", "owner"}, map[string]any{
@@ -125,10 +131,13 @@ func tools() []tool {
 		{"mem_handoff", "Update active epic state at a role hand-off.", schema([]string{"epic"}, map[string]any{
 			"epic": s("slug"), "status": s("active|done|archived"), "role": s("role"), "task": s("current task"), "step": s("step"),
 			"next": s("next action"), "spec": s("spec id"), "inv": s("immutable invariants line"),
+			"size": s("trivial|normal|major"), "impact": s("poc|mvp|prod|client-small|client-large|strategic"),
+			"lane": s("none|seq|parallel"), "budget": s("<=60 chars"), "ft": s("yes|no"),
 			"decisions": sa("new decisions"), "blockers": sa("new blockers"), "files": sa("touched files")}), work,
 			func(a *app.App, g map[string]any) (string, error) {
 				return a.Handoff(store.HandoffInput{Epic: str(g, "epic"), Status: str(g, "status"), Role: str(g, "role"), Task: str(g, "task"),
 					Step: str(g, "step"), Next: str(g, "next"), Spec: str(g, "spec"), Inv: str(g, "inv"),
+					Size: str(g, "size"), Impact: str(g, "impact"), Lane: str(g, "lane"), Budget: str(g, "budget"), FT: str(g, "ft"),
 					Decisions: list(g, "decisions"), Blockers: list(g, "blockers"), Files: list(g, "files")})
 			}},
 		{"mem_verify", "Health check: drift, stale, limits, secrets (read-only).", schema(nil, map[string]any{}), []string{"full"},

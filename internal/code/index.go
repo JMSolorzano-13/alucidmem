@@ -18,6 +18,17 @@ import (
 
 const maxFileBytes = 1 << 20
 
+// layerVersion is stored in meta; when it differs, every file is re-parsed
+// once so derived tables added by a newer layer (refs) get filled.
+const layerVersion = "2"
+
+const refsSchema = `
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS refs(path TEXT, line INTEGER, name TEXT, enclosing TEXT, kind TEXT,
+  PRIMARY KEY(path, line, name, kind)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS refs_name ON refs(name);
+`
+
 var skipDirs = map[string]bool{
 	".git": true, "node_modules": true, "vendor": true, "venv": true, ".venv": true, "__pycache__": true,
 	".alucidmem": true, "dist": true, "build": true, "target": true, ".next": true, ".idea": true, ".cache": true,
@@ -34,11 +45,20 @@ type Coverage struct {
 	Errors        []string
 	ByLang        map[string]int
 	Symbols       int
+	Refs          int
 }
 
 // Index walks root and refreshes the symbol tables incrementally.
 func Index(db *sql.DB, root string) (*Coverage, error) {
 	cov := &Coverage{ByLang: map[string]int{}}
+	if _, err := db.Exec(refsSchema); err != nil {
+		return nil, fmt.Errorf("code: refs schema: %w", err)
+	}
+	var layer string
+	if err := db.QueryRow(`SELECT v FROM meta WHERE k='code_layer'`).Scan(&layer); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("code: read layer: %w", err)
+	}
+	force := layer != layerVersion
 	known := map[string][2]int64{}
 	rows, err := db.Query(`SELECT path, mtime, size FROM codefiles`)
 	if err != nil {
@@ -60,6 +80,11 @@ func Index(db *sql.DB, root string) (*Coverage, error) {
 		return nil, fmt.Errorf("code: begin: %w", err)
 	}
 	defer tx.Rollback()
+	insRef, err := tx.Prepare(`INSERT OR IGNORE INTO refs(path,line,name,enclosing,kind) VALUES(?,?,?,?,?)`)
+	if err != nil {
+		return nil, fmt.Errorf("code: prepare refs: %w", err)
+	}
+	defer insRef.Close()
 	seen := map[string]bool{}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -97,7 +122,7 @@ func Index(db *sql.DB, root string) (*Coverage, error) {
 		}
 		seen[rel] = true
 		cov.ByLang[lang]++
-		if k, ok := known[rel]; ok && k[0] == info.ModTime().UnixNano() && k[1] == info.Size() {
+		if k, ok := known[rel]; ok && !force && k[0] == info.ModTime().UnixNano() && k[1] == info.Size() {
 			cov.Unchanged++
 			return nil
 		}
@@ -111,8 +136,19 @@ func Index(db *sql.DB, root string) (*Coverage, error) {
 			cov.Errors = append(cov.Errors, rel+": parse: "+xerr.Error())
 		}
 		sum := sha256.Sum256(src)
-		if _, err := tx.Exec(`DELETE FROM symbols WHERE path=?`, rel); err != nil {
-			return fmt.Errorf("code: clear symbols %s: %w", rel, err)
+		refs, rerr2 := ExtractRefs(rel, src, syms)
+		if rerr2 != nil {
+			cov.Errors = append(cov.Errors, rel+": refs: "+rerr2.Error())
+		}
+		for _, q := range []string{`DELETE FROM symbols WHERE path=?`, `DELETE FROM refs WHERE path=?`} {
+			if _, err := tx.Exec(q, rel); err != nil {
+				return fmt.Errorf("code: clear %s: %w", rel, err)
+			}
+		}
+		for _, r := range refs {
+			if _, err := insRef.Exec(r.Path, r.Line, r.Name, r.Enclosing, r.Kind); err != nil {
+				return fmt.Errorf("code: insert ref %s: %w", r.Name, err)
+			}
 		}
 		for _, s := range syms {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO symbols(path,qname,kind,sig,start,end,hash,lang,conf) VALUES(?,?,?,?,?,?,?,?,?)`,
@@ -137,16 +173,25 @@ func Index(db *sql.DB, root string) (*Coverage, error) {
 		if _, err := tx.Exec(`DELETE FROM symbols WHERE path=?`, p); err != nil {
 			return nil, fmt.Errorf("code: remove symbols %s: %w", p, err)
 		}
+		if _, err := tx.Exec(`DELETE FROM refs WHERE path=?`, p); err != nil {
+			return nil, fmt.Errorf("code: remove refs %s: %w", p, err)
+		}
 		if _, err := tx.Exec(`DELETE FROM codefiles WHERE path=?`, p); err != nil {
 			return nil, fmt.Errorf("code: remove codefile %s: %w", p, err)
 		}
 		cov.Removed++
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(k,v) VALUES('code_layer',?)`, layerVersion); err != nil {
+		return nil, fmt.Errorf("code: write layer: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("code: commit: %w", err)
 	}
 	if err := db.QueryRow(`SELECT COUNT(*) FROM symbols`).Scan(&cov.Symbols); err != nil {
 		return nil, fmt.Errorf("code: count symbols: %w", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM refs`).Scan(&cov.Refs); err != nil {
+		return nil, fmt.Errorf("code: count refs: %w", err)
 	}
 	return cov, nil
 }

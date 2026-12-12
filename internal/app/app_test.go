@@ -308,3 +308,88 @@ func TestExpiredEpicsFlagged(t *testing.T) {
 		t.Fatal("expired epic must be reported")
 	}
 }
+
+func TestSkillCheckVerifyCapAndPackRoles(t *testing.T) {
+	a := newApp(t)
+	a.St.Cfg.MaxSkills = 2
+	save(t, a, SaveParams{Type: "skill", Topic: "sk/ok", Owner: "architect", Body: "add endpoint with tests\nCHECK: go test ./api/..."})
+	save(t, a, SaveParams{Type: "skill", Topic: "sk/nocheck", Owner: "architect", Body: "refactor module safely"})
+	if _, err := a.Save(SaveParams{Type: "skill", Topic: "sk/third", Owner: "architect", Body: "x\nCHECK: y"}); err == nil {
+		t.Fatal("third active skill must be refused at max_skills=2")
+	}
+	out, errs, err := a.Verify()
+	if err != nil || errs == 0 || !strings.Contains(out, "skill_missing_check") {
+		t.Fatalf("verify must flag the skill without CHECK as error: %q %v", out, err)
+	}
+	if strings.Contains(out, "skills_over_cap") {
+		t.Fatalf("2 skills at cap 2 is not over cap:\n%s", out)
+	}
+	a.St.Cfg.MaxSkills = 1
+	out, _, _ = a.Verify()
+	if !strings.Contains(out, "skills_over_cap") {
+		t.Fatalf("missing skills_over_cap:\n%s", out)
+	}
+	save(t, a, SaveParams{Type: "guardrail", Topic: "g", Owner: "o", Body: "DENY: x\nCHECK: y"})
+	for _, role := range []string{"implementer", "review", "tester", "planner"} {
+		pk, err := a.Pack(role, "", "", 1500)
+		if err != nil || !strings.Contains(pk, "sk/ok") {
+			t.Fatalf("%s pack must carry skills: %q %v", role, pk, err)
+		}
+		if gi, si := strings.Index(pk, "guardrail"), strings.Index(pk, "sk/ok"); gi < 0 || si < gi {
+			t.Fatalf("%s: always-on guardrail must come before skills:\n%s", role, pk)
+		}
+	}
+	if pk, _ := a.Pack("sentinel", "", "", 1500); strings.Contains(pk, "sk/ok") {
+		t.Fatal("sentinel does not receive skills")
+	}
+}
+
+func TestEpicSizingInStatusEpicsAndPack(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.Handoff(store.HandoffInput{Epic: "e1", Role: "planner", Task: "t", Next: "architect",
+		Size: "major", Impact: "prod", Lane: "seq", Budget: "tokens=200k rounds=3", FT: "no"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range map[string]func() (string, error){
+		"epics":  a.Epics,
+		"status": a.Status,
+		"pack":   func() (string, error) { return a.Pack("planner", "e1", "", 600) },
+	} {
+		out, err := fn()
+		if err != nil || !strings.Contains(out, "size=major impact=prod lane=seq ft=no") || !strings.Contains(out, `budget="tokens=200k rounds=3"`) {
+			t.Fatalf("%s lacks sizing: %q %v", name, out, err)
+		}
+	}
+	if _, err := a.Handoff(store.HandoffInput{Epic: "e1", Size: "enormous"}); err == nil {
+		t.Fatal("bad enum must be refused")
+	}
+}
+
+func TestCodeRefsAndCallersEndWithCoverage(t *testing.T) {
+	a := newApp(t)
+	write(t, a, "svc/a.go", "package svc\n\nfunc Charge(n int) int { return n }\n\nfunc Bill() int { return Charge(2) }\n")
+	write(t, a, "svc/b.py", "def run():\n    return Charge(1)\n\ndef Charge(x):\n    return x\n")
+	out, err := a.CodeCallers("svc.Charge", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(out, "CALLERS name=Charge n=2 files=2 ambiguity=2") ||
+		!strings.Contains(out, "L5 in Bill") || !strings.Contains(out, "L2 in run") {
+		t.Fatalf("callers wrong:\n%s", out)
+	}
+	for _, w := range []string{"COVERAGE files=2", "go=1", "python=1", "go:exact", "python:probable", "absence of results is not proof of absence"} {
+		if !strings.HasPrefix(last, "COVERAGE") || !strings.Contains(last, w) {
+			t.Fatalf("coverage line must end the output and contain %q:\n%s", w, out)
+		}
+	}
+	refs, err := a.CodeRefs("Charge", 0)
+	if err != nil || !strings.HasPrefix(refs, "REFS name=Charge") || !strings.Contains(refs, "call") {
+		t.Fatalf("refs: %q %v", refs, err)
+	}
+	none, _ := a.CodeCallers("NoSuchThing", 0)
+	if !strings.Contains(none, "n=0") || !strings.Contains(none, "COVERAGE") {
+		t.Fatalf("empty result must still carry coverage:\n%s", none)
+	}
+}

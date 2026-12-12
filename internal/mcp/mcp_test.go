@@ -57,8 +57,8 @@ func TestInitializeToolsListAndCall(t *testing.T) {
 		t.Fatalf("must echo supported version: %v", init)
 	}
 	tl := res[1]["result"].(map[string]any)["tools"].([]any)
-	if len(tl) != 9 {
-		t.Fatalf("full profile must expose 9 tools, got %d", len(tl))
+	if len(tl) != 11 {
+		t.Fatalf("full profile must expose 11 tools, got %d", len(tl))
 	}
 	save := res[2]["result"].(map[string]any)
 	if save["isError"] != false || !strings.Contains(save["content"].([]any)[0].(map[string]any)["text"].(string), "SAVED") {
@@ -114,4 +114,27 @@ func TestToolDescriptionsStayShort(t *testing.T) {
 		t.Fatalf("tool schemas cost too many tokens: %d bytes", total)
 	}
 	t.Logf("tool schema bytes=%d (~%d tokens)", total, total/4)
+}
+
+func TestReadProfileHasRefsAndCallersAndHandoffSizing(t *testing.T) {
+	res := run(t, "read", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	names := map[string]bool{}
+	for _, x := range res[0]["result"].(map[string]any)["tools"].([]any) {
+		names[x.(map[string]any)["name"].(string)] = true
+	}
+	for _, n := range []string{"code_refs", "code_callers"} {
+		if !names[n] {
+			t.Fatalf("read profile must expose %s: %v", n, names)
+		}
+	}
+	res = run(t, "work",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mem_handoff","arguments":{"epic":"e1","size":"major","impact":"prod","lane":"seq","budget":"rounds=3","ft":"yes"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mem_handoff","arguments":{"epic":"e1","size":"bogus"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code_callers","arguments":{"name":"nothing"}}}`)
+	if res[0]["result"].(map[string]any)["isError"] != false || res[1]["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("handoff sizing validation over MCP: %v", res)
+	}
+	if res[2]["error"] != nil || res[2]["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("work profile must include code_callers: %v", res[2])
+	}
 }

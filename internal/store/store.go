@@ -30,13 +30,16 @@ type Config struct {
 	StaleDays        int
 	ActiveTTLDays    int
 	MaxGuardrails    int
+	MaxSkills        int
 	LogMaxLines      int
 	ContextCapTokens int
+	CommentTags      []string // header-tag prefixes for `code comments`
 }
 
 func defaultConfig(project string) Config {
 	return Config{SchemaVersion: SchemaVersion, Project: project, MaxEpics: 4, ActiveCapTokens: 800,
-		StaleDays: 90, ActiveTTLDays: 14, MaxGuardrails: 40, LogMaxLines: 200, ContextCapTokens: 60000}
+		StaleDays: 90, ActiveTTLDays: 14, MaxGuardrails: 40, MaxSkills: 12, LogMaxLines: 200, ContextCapTokens: 60000,
+		CommentTags: []string{"@sdd-", "@asdd-", "@human-debug"}}
 }
 
 // Store is a handle to one .alucidmem directory.
@@ -158,8 +161,10 @@ func (s *Store) saveConfig() error {
 		"stale_days: " + strconv.Itoa(c.StaleDays),
 		"active_ttl_days: " + strconv.Itoa(c.ActiveTTLDays),
 		"max_guardrails: " + strconv.Itoa(c.MaxGuardrails),
+		"max_skills: " + strconv.Itoa(c.MaxSkills),
 		"log_max_lines: " + strconv.Itoa(c.LogMaxLines),
 		"context_cap_tokens: " + strconv.Itoa(c.ContextCapTokens),
+		"comment_tags: " + strings.Join(c.CommentTags, ","),
 	}
 	return atomicWrite(s.cfgPath(), []byte(strings.Join(lines, "\n")+"\n"))
 }
@@ -192,6 +197,18 @@ func (s *Store) loadConfig() error {
 			c.ActiveTTLDays = n
 		case "max_guardrails":
 			c.MaxGuardrails = n
+		case "max_skills":
+			c.MaxSkills = n
+		case "comment_tags":
+			var tags []string
+			for _, t := range strings.Split(v, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					tags = append(tags, t)
+				}
+			}
+			if len(tags) > 0 {
+				c.CommentTags = tags
+			}
 		case "log_max_lines":
 			c.LogMaxLines = n
 		case "context_cap_tokens":
@@ -287,6 +304,15 @@ func (s *Store) Save(r *rec.Record, o SaveOpts) (*rec.Record, error) {
 		}
 		if n >= s.Cfg.MaxGuardrails {
 			return nil, fmt.Errorf("store: guardrail limit %d reached: prune before adding", s.Cfg.MaxGuardrails)
+		}
+	}
+	if r.Type == "skill" && r.Status == "active" {
+		n, err := s.countActive("skill", r.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n >= s.Cfg.MaxSkills {
+			return nil, fmt.Errorf("store: skill limit %d reached (max_skills): update an existing skill topic or retire one first", s.Cfg.MaxSkills)
 		}
 	}
 	path := filepath.Join(s.ContextDir(r.Type), r.ID+".md")

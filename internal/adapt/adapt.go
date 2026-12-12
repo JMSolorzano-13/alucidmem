@@ -1,21 +1,18 @@
 // Package adapt connects alucidmem with existing artifacts: import from an
-// sdd-skill folder, export to portable formats, and an optional bridge to
-// codebase-memory-mcp. None of these is required to use alucidmem.
+// sdd-skill folder and export to portable formats. None of these is required
+// to use alucidmem.
 package adapt
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/JMSolorzano-13/alucidmem/internal/rec"
 	"github.com/JMSolorzano-13/alucidmem/internal/redact"
@@ -362,56 +359,4 @@ func ExportEngram(st *store.Store) ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
-}
-
-// CBMCallers asks codebase-memory-mcp (if installed and project indexed) who
-// calls a function. Returns a clear error when the optional tool is absent.
-func CBMCallers(root, function string) (string, error) {
-	bin, err := exec.LookPath("codebase-memory-mcp")
-	if err != nil {
-		return "", errors.New("adapt: codebase-memory-mcp not installed (optional adapter)")
-	}
-	run := func(args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, append([]string{"cli"}, args...)...)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("adapt: codebase-memory-mcp %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
-		}
-		return out.String(), nil
-	}
-	list, err := run("list_projects")
-	if err != nil {
-		return "", err
-	}
-	var parsed struct {
-		Projects []struct {
-			Name          string `json:"name"`
-			RootPath      string `json:"root_path"`
-			CanonicalRoot string `json:"canonical_root"`
-		} `json:"projects"`
-	}
-	if err := json.Unmarshal([]byte(list), &parsed); err != nil {
-		return "", fmt.Errorf("adapt: parse list_projects: %w", err)
-	}
-	project := ""
-	real, _ := filepath.EvalSymlinks(root)
-	for _, p := range parsed.Projects {
-		if p.RootPath == root || p.RootPath == real || p.CanonicalRoot == real {
-			project = p.Name
-		}
-	}
-	if project == "" {
-		return "", fmt.Errorf("adapt: %s is not indexed in codebase-memory-mcp", root)
-	}
-	out, err := run("trace_path", "--project", project, "--function-name", function, "--direction", "inbound")
-	if err != nil {
-		return "", err
-	}
-	if len(out) > 6000 {
-		out = out[:6000] + "\n...[truncated]"
-	}
-	return "CBM_CALLERS project=" + project + " fn=" + function + "\n" + out, nil
 }

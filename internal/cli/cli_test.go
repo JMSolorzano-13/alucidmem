@@ -126,3 +126,39 @@ func TestEvalScoring(t *testing.T) {
 		t.Fatalf("score=%v", s)
 	}
 }
+
+func TestV02CommandsEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	if out, code := run(t, "", "version"); code != 0 || !strings.Contains(out, "0.2.0") {
+		t.Fatalf("version: %q", out)
+	}
+	run(t, "", "init", "--dir", dir)
+	os.WriteFile(filepath.Join(dir, "m.go"), []byte("package m\n\n// @sdd-note: keep\nfunc A() { B() }\n\nfunc B() {}\n"), 0o644)
+	out, code := run(t, "", "code", "callers", "B", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "L4 in A") || !strings.Contains(out, "COVERAGE files=1") {
+		t.Fatalf("callers: %s", out)
+	}
+	if out, _ = run(t, "", "code", "refs", "B", "--dir", dir); !strings.Contains(out, "REFS name=B n=1") {
+		t.Fatalf("refs: %s", out)
+	}
+	if out, _ = run(t, "", "code", "comments", "--dir", dir); !strings.Contains(out, "lines=1") || !strings.Contains(out, "L3") {
+		t.Fatalf("comments: %s", out)
+	}
+	if out, _ = run(t, "", "code", "comments", "--tag", "@nothing-", "--dir", dir); !strings.Contains(out, "lines=0") {
+		t.Fatalf("--tag override: %s", out)
+	}
+	out, code = run(t, "", "handoff", "--dir", dir, "--epic", "e1", "--role", "planner", "--size", "major", "--impact", "mvp",
+		"--lane", "seq", "--budget", "tokens=200k rounds=3", "--ft", "yes")
+	if code != 0 {
+		t.Fatalf("handoff: %s", out)
+	}
+	if out, _ = run(t, "", "epics", "--dir", dir); !strings.Contains(out, "size=major impact=mvp lane=seq ft=yes") {
+		t.Fatalf("epics: %s", out)
+	}
+	if _, code = run(t, "", "handoff", "--dir", dir, "--epic", "e1", "--size", "giant"); code == 0 {
+		t.Fatal("invalid size must fail")
+	}
+	if out, _ = run(t, "", "setup", "instructions"); !strings.Contains(out, "code_callers") {
+		t.Fatalf("instructions: %s", out)
+	}
+}

@@ -20,7 +20,6 @@ flowchart LR
   Context --> Files
   Files --> Cache[(SQLite FTS5 cache, gitignored)]
   Code --> Cache
-  Code -. optional .-> CBM[codebase-memory-mcp]
 ```
 
 It is the memory layer for `asdd-skill` (adaptive spec-driven development). It also works alone with any agent that can run a CLI or speak MCP.
@@ -37,7 +36,7 @@ It is the memory layer for `asdd-skill` (adaptive spec-driven development). It a
 8. [Hygiene: verify and gc](#hygiene-verify-and-gc)
 9. [MCP server and tool setup](#mcp-server-and-tool-setup)
 10. [Use with asdd-skill and agrill-skill](#use-with-asdd-skill-and-agrill-skill)
-11. [Import, export, bridges](#import-export-bridges)
+11. [Import and export](#import-and-export)
 12. [Team use with Git](#team-use-with-git)
 13. [Security](#security)
 14. [Configuration](#configuration)
@@ -53,7 +52,7 @@ It is the memory layer for `asdd-skill` (adaptive spec-driven development). It a
 - The **index is a cache**. SQLite with FTS5 lives in `.alucidmem/index/` and is ignored by Git. Delete it any time. `alucidmem rebuild` makes it again.
 - **One file per record** and **one file per epic**. Two people rarely touch the same file, so merges are clean.
 - **Nothing is deleted by accident.** `gc` shows a plan first. Applying it moves files to `archive/`.
-- **Few tools, short descriptions.** The MCP server has 9 tools (about 820 tokens of schemas for all of them).
+- **Few tools, short descriptions.** The MCP server has 11 tools (about 1,010 tokens of schemas for all of them).
 
 ## Install
 
@@ -98,7 +97,7 @@ Copy the file for the target machine, check the hash with `shasum -a 256 -c chec
 ### Check the install
 
 ```bash
-alucidmem version
+alucidmem version      # alucidmem 0.2.0
 alucidmem help
 ```
 
@@ -238,14 +237,21 @@ JWT expiry is enforced on every protected endpoint.
 | `stack` | Technology and versions | |
 | `reference` | External sources, with date | |
 | `glossary` | Terms | |
-| `skill` | Skills of the project, kept by the architect | Near-duplicates are reported. |
+| `skill` | Skills of the project, kept by the architect | Needs a `CHECK:` line (`verify` error otherwise). Max 12 active (`max_skills`). Near-duplicates are reported. |
 | `quality_profile` | One global quality profile for the stack | At most 1 active. |
 
 ### Epic (active memory)
 
 One file per epic in `.alucidmem/active/`. The slug is `a-z 0-9 _ -`, up to 41 characters.
 
-- Fields: `status` (`active`, `done`, `archived`), `role`, `task`, `step`, `next`, `spec`, `session`, `updated`, `inv`.
+- Fields: `status` (`active`, `done`, `archived`), `role`, `task`, `step`, `next`, `spec`, `session`, `updated`, `inv`, plus the sizing fields below.
+- Sizing fields (all optional, all mutable, saved in the epic header, shown by `status` and `epics`, included in `pack`, and counted in the 800-token cap):
+  - `size`: `trivial`, `normal`, `major`
+  - `impact`: `poc`, `mvp`, `prod`, `client-small`, `client-large`, `strategic`
+  - `lane`: `none`, `seq`, `parallel`
+  - `budget`: free text, up to 60 characters, for example `tokens=200k rounds=3`
+  - `ft`: `yes` or `no`
+  - Bad values are refused. `inv` rules do not change.
 - Sections: blockers (max 5), decisions (max 10, dated), files (max 20).
 - `inv` is the **invariants line**. After it is set, it cannot change unless you pass `--force-inv`.
 - Hard cap of 800 tokens per epic. When a hand-off goes over, the oldest decisions and files are pruned first, and the command tells you what it pruned.
@@ -281,6 +287,8 @@ Every command accepts `--format agent|human` (default `agent`) and `--dir PATH`.
 alucidmem handoff --epic E \
   [--status active|done|archived] [--role R] [--task T] [--step S] [--next N] \
   [--spec ID] [--session ID] [--inv LINE] [--force-inv] \
+  [--size trivial|normal|major] [--impact poc|mvp|prod|client-small|client-large|strategic] \
+  [--lane none|seq|parallel] [--budget TEXT] [--ft yes|no] \
   [--decision D]... [--blocker B]... [--file F]... [--clear-blockers]
 ```
 
@@ -288,90 +296,62 @@ Only the fields you pass are changed. Decisions and files are appended.
 
 ### Code layer
 
-| Command | What it does |
-|---|---|
-| `code index` | Refresh the symbol index (incremental). Prints coverage. |
-| `code outline PATH` | Symbols of one file, in source order. |
-| `code find PATTERN` | Find symbols by name. Use `/regex/` for a regular expression. |
-| `code callers NAME` | Callers of a function through the optional codebase-memory-mcp bridge. |
+The code layer gives agents the shape of the code without reading whole files. It has two levels.
 
-### Hygiene
+- **Level 1, symbol index**: definitions with line ranges and hashes. It also gives records an **anchor**.
+- **Level 2, references and callers**: where a name is used, and which symbol contains each use. It lives in the same SQLite cache, in a `refs` table, and `code index` keeps it fresh.
 
-| Command | What it does |
-|---|---|
-| `verify` | Read-only health check. Exit 1 when it finds errors. |
-| `gc [--apply]` | Plan (default) or apply the cleanup. |
-| `purge-archive --days N [--apply --yes]` | Delete archive day-folders older than N days. Needs both flags. |
-| `rebuild` | Drop and rebuild the derived cache. |
-| `migrate` | Upgrade the on-disk schema in place. |
-
-### Integration
-
-| Command | What it does |
-|---|---|
-| `import sdd PATH [--apply]` | Import a `.sdd-skill/` folder. Dry run by default. |
-| `export --to md\|json\|engram` | Write the memory to stdout in another format. |
-| `setup TOOL [--apply] [--profile P] [--dir D]` | Print or write the MCP config for a tool. `TOOL`: `claude-code`, `cursor`, `grok`, `antigravity`, `opencode`, `instructions`. |
-| `mcp [--profile read\|work\|full]` | Run the MCP server on stdio. |
-| `eval run FILE.json [--dir D]` | Score `pack` output against a fixed rubric. |
-
-## Pack: the context bundle
-
-`pack` fills the budget in this order, and stops when the budget is full:
-
-1. **Active epics** (or only `--epic E`): invariants, task, step, next, blockers, decisions, files.
-2. **Always-on types** for the role (guardrails, quality profile).
-3. **Query matches** (`--query`), ranked, limited to the types the role may see.
-4. **Recent records** of the role's types. This share is small (25% of what is left) when a query is given, and larger (60%) when it is not.
-
-| Role | Types it may receive (in priority order) | Always on |
-|---|---|---|
-| `planner` | rule, guardrail, glossary, feature, adr, reference | guardrail |
-| `architect` | architecture, adr, rule, guardrail, quality_profile, feature, function_rule, stack, skill, reference | guardrail, quality_profile |
-| `implementer` | guardrail, quality_profile, rule, function_rule, feature, stack | guardrail, quality_profile |
-| `review` | guardrail, quality_profile, rule, function_rule | guardrail, quality_profile |
-| `tester` | guardrail, rule, feature, function_rule, stack | guardrail |
-| `sentinel` | adr, architecture, log, rule | none |
-
-- `STALE` marks a record whose date is old or whose anchored code changed.
-- A long record is cut and ends with `...[+N tok: get <id>]`. Use `get <id>` for the full text.
-- The last line is `END used=… budget=… dropped=… items=…`. `dropped` counts records that did not fit.
-- Token counts are estimates: bytes divided by 4.
-- A scope `epic:<slug>` record shows only when you pass that epic.
-- The ordering is deterministic. The same memory gives the same pack.
-
-## Code layer
-
-Level 1 of the code layer is a **symbol index**. It gives agents the shape of the code without reading whole files. It also gives records an **anchor**.
-
-| Language | Extractor | Confidence |
-|---|---|---|
-| Go | `go/parser` from the standard library | `exact` |
-| Python | indentation scan | `probable` |
-| GDScript | indentation scan | `probable` |
-| TypeScript, JavaScript | declaration patterns and brace matching | `probable` |
-| Rust | declaration patterns and brace matching | `probable` |
+| Language | Symbols | References and callers | Confidence |
+|---|---|---|---|
+| Go | `go/parser` | `go/ast`: call targets, selector names, identifiers | `exact` |
+| Python | indentation scan | lexical scan (comments and strings skipped, f-string expressions scanned) | `probable` |
+| GDScript | indentation scan | lexical scan | `probable` |
+| TypeScript, JavaScript | declaration patterns and brace matching | lexical scan (template strings and regex literals handled) | `probable` |
+| Rust | declaration patterns and brace matching | lexical scan (raw strings, lifetimes and macros handled) | `probable` |
 
 For each symbol: path, qualified name, kind, signature, line range, a 12-character content hash, language, confidence.
+For each reference: path, line, name, enclosing qualified symbol, and kind: `call` when the identifier is directly followed by `(` (or is a Go call target, or a Rust `name!(` macro), `ref` for any other use.
 
 ```bash
 alucidmem code index
 alucidmem code outline internal/billing/invoice.go
 alucidmem code find Auth.login
 alucidmem code find '/^Invoice.*Total$/'
+alucidmem code callers Total            # call sites of Total
+alucidmem code refs Invoice.Total       # same name match, all uses, not only calls
+alucidmem code comments --tag @sdd-     # comment overhead of header tags
+```
+
+`code refs` output (agent format):
+
+```
+REFS name=Total n=3 files=2 ambiguity=2
+  def internal/billing/invoice.go#Invoice.Total L40
+  def internal/billing/cart.go#Cart.Total L12
+internal/billing/invoice.go
+  L88 in Invoice.Round call
+internal/report/monthly.go
+  L21 in Monthly call
+  L30 in Monthly ref
+COVERAGE files=14 langs=[go=14] confidence=[go:exact] | name match, no type resolution; absence of results is not proof of absence unless the code is within this coverage
 ```
 
 Rules:
 
-- The index skips `.git`, `node_modules`, `vendor`, `venv`, `__pycache__`, `dist`, `build`, `target`, all dot-folders, files over 1 MB, and credential files. `code index` prints a coverage line. Without coverage, do not claim a symbol does not exist.
-- Re-indexing is incremental (path, size, modification time). 623 unchanged files take about 50 ms.
+- **Name match, no types.** `NAME` can be `Qualified.name` or a bare name. Only the last segment is matched. `ambiguity` is the number of indexed definitions that share it, so the agent knows when a result may mix unrelated functions. When it is greater than 1, up to 5 definitions are listed.
+- **Every answer ends with a coverage line**: files indexed, languages, confidence per language. Absence of results is not proof of absence. Dynamic calls, reflection, generated code, and files outside the coverage are not seen.
+- **What counts as a reference**: every identifier except keywords and the definition name itself (function, class, type, package, import alias). Parameter names, assignment targets, and field names are references. Names of one character, `self`, `cls`, `this`, `nil`, `None`, `true`, `false`, `null` and similar are not stored as plain references (calls are always stored).
+- `code comments` lists comment lines that start with a header tag after a comment marker. The tags come from `--tag` (repeatable) or the `comment_tags` config key (default `@sdd-`, `@asdd-`, `@human-debug`). It reports lines and an estimated token cost per file, so a skill can see how much comment overhead exists. It does not remove or merge anything.
+- The index skips `.git`, `node_modules`, `vendor`, `venv`, `__pycache__`, `dist`, `build`, `target`, all dot-folders, files over 1 MB, and credential files. Without coverage, do not claim a symbol does not exist.
+- Re-indexing is incremental (path, size, modification time). 623 unchanged files take about 20 ms. A cache made by an older version is re-parsed once to fill the references table.
+- The references table costs space: about 160,000 rows and a 41 MB cache for a 623-file Python project (it is a cache; delete it any time).
 - **Anchors**: `--anchor path#Symbol` stores the symbol hash. `verify` compares it again later.
   - same hash: `ok`
   - changed hash: `anchor_drift` (warning). `gc --apply` marks the record `stale`.
   - symbol gone: `anchor_missing` (error)
   - After you review the record against the new code, run `alucidmem touch KEY`.
 - A save with an anchor that does not resolve is refused.
-- Levels 2 and 3 (call graph, change impact) are not built. See [Limits and roadmap](#limits-and-roadmap).
+- Level 3 (change impact from a Git diff) is not built. See [Limits and roadmap](#limits-and-roadmap).
 
 ## Hygiene: verify and gc
 
@@ -382,6 +362,7 @@ Rules:
 | `invalid` | error | A record header is not valid. |
 | `secret` | error | A secret pattern is in a record body. |
 | `anchor_missing` | error | The anchored symbol does not exist. |
+| `skill_missing_check` | error | A skill has no `CHECK:` line. |
 | `dup_topic` | error | Two live records share type, topic and scope. |
 | `single_quality_profile` | error | More than one active quality profile. |
 | `guardrail_limit` | error | More active guardrails than `max_guardrails`. |
@@ -392,6 +373,7 @@ Rules:
 | `guardrail_unverifiable` | warn | A guardrail has no `CHECK:` line. |
 | `log_oversized` | warn | A log has more than `log_max_lines` lines. |
 | `skill_near_duplicate` | warn | Two skills are very similar. |
+| `skills_over_cap` | warn | More active skills than `max_skills`. |
 | `context_oversized` | warn | Live context is over `context_cap_tokens`. |
 | `epic_expired` | warn | An active epic was not updated for `active_ttl_days`. |
 
@@ -417,7 +399,7 @@ Rules:
 
 | Profile | Tools |
 |---|---|
-| `read` | `mem_pack`, `mem_search`, `mem_get`, `mem_status`, `code_find`, `code_outline` |
+| `read` | `mem_pack`, `mem_search`, `mem_get`, `mem_status`, `code_find`, `code_outline`, `code_refs`, `code_callers` |
 | `work` | `read` plus `mem_save`, `mem_handoff` |
 | `full` | `work` plus `mem_verify` |
 
@@ -430,7 +412,7 @@ alucidmem setup claude-code            # prints the JSON. Writes nothing.
 alucidmem setup claude-code --apply    # merges into ./.mcp.json. Keeps a .bak-<time> copy.
 alucidmem setup cursor --apply         # ./.cursor/mcp.json
 alucidmem setup grok                   # Grok Build reads Claude/Cursor MCP files; check with its MCP view
-alucidmem setup antigravity            # path taken from codebase-memory-mcp docs: verify it
+alucidmem setup antigravity            # path not verified against Antigravity docs: check it
 alucidmem setup opencode               # print-only; verify the schema in OpenCode docs
 alucidmem setup instructions           # the agent protocol to paste in AGENTS.md / CLAUDE.md
 ```
@@ -444,9 +426,9 @@ If the client does not start the server inside your project folder, add the proj
 `alucidmem setup instructions` prints this text:
 
 1. Start of session or after compaction: `mem_pack role=<role> epic=<slug> query=<task keywords>`.
-2. Before changing code: `code_find` and `code_outline`. Look at `STALE` and `anchor_state`.
-3. At every role hand-off: `mem_handoff epic role task step next [decisions files]`.
-4. Durable knowledge only: `mem_save type topic body owner [anchor=path#symbol]`. Reuse the topic to update.
+2. Before changing code: `code_find` and `code_outline`. To see what a change touches: `code_callers NAME` or `code_refs NAME`, and read the coverage line. Look at `STALE` and `anchor_state`.
+3. At every role hand-off: `mem_handoff epic role task step next [decisions files]`. When planning, also set `size`, `impact`, `lane`, `budget`, `ft`.
+4. Durable knowledge only: `mem_save type topic body owner [anchor=path#symbol]`. Reuse the topic to update. Guardrails and skills need a `CHECK:` line.
 5. Never store secrets, raw logs or chat. Add a code comment only when memory does not already hold it.
 6. End of spec: `mem_verify`. Fix errors. Re-verify stale records with `touch`, or supersede them.
 
@@ -457,10 +439,10 @@ If the client does not start the server inside your project folder, add the proj
 | Step in asdd | Call |
 |---|---|
 | Session start or after compaction (any role) | `mem_pack role epic query` |
-| Planner, after spec approval | `mem_save feature topic=spec/<id>`, then `mem_handoff epic spec next=architect inv=...` |
-| Architect | `mem_save` for architecture, adr, stack, skill, quality_profile, guardrail, function_rule (with anchors), then `mem_handoff next=implementer` |
-| Implementer | `code_find` / `code_outline` before editing. After each task: `mem_handoff step decisions files next=review` |
-| Review | `mem_pack role=review`. Check guardrails and anchors. `mem_handoff next=tester` or `implementer` |
+| Planner, after spec approval | `mem_save feature topic=spec/<id>`, then `mem_handoff epic spec next=architect inv=... size impact lane budget ft` (epic sizing fields) |
+| Architect | `mem_save` for architecture, adr, stack, skill (with a `CHECK:` line, max 12), quality_profile, guardrail, function_rule (with anchors), then `mem_handoff next=implementer` |
+| Implementer | `code_find` / `code_outline` before editing, `code_callers` / `code_refs` to see what a change reaches (read the coverage line). After each task: `mem_handoff step decisions files next=review` |
+| Review | `mem_pack role=review`. Check guardrails, anchors, callers of changed symbols. `mem_handoff next=tester` or `implementer` |
 | Tester | `mem_pack role=tester`, then `mem_handoff` with the result |
 | Sentinel | `mem_pack role=sentinel`. `mem_save adr` for the pivot |
 | Closure (planner) | `mem_verify` has 0 errors. `touch` or supersede stale records. `gc --apply`. `mem_handoff status=done` |
@@ -468,6 +450,7 @@ If the client does not start the server inside your project folder, add the proj
 Handoff from agrill (per epic):
 
 - `feature`, topic `epic/<slug>`, body `goal= scope= impact=<poc|mvp|prod|client-small|client-large|strategic> budget=<tokens|rounds> open_questions=`
+- The planner copies `size`, `impact`, `lane`, `budget`, `ft` into the epic with `mem_handoff`, so every role sees them in `mem_pack`.
 - `glossary`, topic `term/<x>`
 - `adr`, topic `grill/<slug>`
 
@@ -475,7 +458,7 @@ The planner reads them with `mem_search` or `mem_pack role=planner`.
 
 Why this fits the 4-epic rule: each epic has its own active file. A subagent or fresh context for an epic starts with `mem_pack role=<role> epic=<slug>` and does not need the chat history of the other epics.
 
-## Import, export, bridges
+## Import and export
 
 ### Import an existing `.sdd-skill/`
 
@@ -501,14 +484,6 @@ alucidmem export --to engram > engram.jsonl
 ```
 
 The `engram` format is one JSON object per line with `title`, `type`, `scope`, `topic_key`, `content`. These are the arguments of Engram's `mem_save`, taken from its documentation. The file is not tested against a running Engram.
-
-### codebase-memory-mcp bridge (optional)
-
-```bash
-alucidmem code callers asRecord
-```
-
-This runs `codebase-memory-mcp cli trace_path --direction inbound` for the project, if that tool is installed and the project is indexed there. Otherwise it fails with a clear message. alucidmem never needs it.
 
 ## Team use with Git
 
@@ -541,26 +516,37 @@ This runs `codebase-memory-mcp cli trace_path --direction inbound` for the proje
 | `stale_days` | 90 | Age at which an active record becomes stale. |
 | `active_ttl_days` | 14 | Days without update before an active epic is archived. |
 | `max_guardrails` | 40 | Active guardrails allowed. |
+| `max_skills` | 12 | Active skills allowed. A new skill over the cap is refused. Updating an existing topic is allowed. |
 | `log_max_lines` | 200 | Lines kept in a `log` record. |
 | `context_cap_tokens` | 60000 | Soft cap for all live records (`verify` warns). |
+| `comment_tags` | `@sdd-,@asdd-,@human-debug` | Header-tag prefixes for `code comments`. |
 
 Environment: `ALUCIDMEM_DIR` points to a `.alucidmem` folder directly.
 
 ## Measured results
 
-All numbers come from this repository's tests and pilots on 2026-12-11. Tokens are estimates (bytes / 4).
+Numbers come from this repository's tests and pilots on 2026-12-11. Items marked v0.2 were added in that version. Tokens are estimates (bytes / 4).
 
 - **Resume cost** on replicas of real projects (old `.sdd-skill/` load, then `pack` with budget 1500 and a task query): 12,673 to 1,488 (apgd_temp), 9,806 to 996 (code_iopendeployer), 4,968 to 595 (tequitl-sat-documents). For go-sat-carta (no active epic) 3,797 to 1,767, which is not a like-for-like resume. A new project after a simulated compaction: 277.
 - **Retrieval rubric**: 18 tasks, rubric written before the first run, ground truth taken from the original files. Final result 18/18 at 10/10. Earlier runs scored lower and found real problems (large blobs, budget overshoot, random ordering), all fixed. No second-model judge was used.
 - **Code layer accuracy** against Python's `ast` on 4 real projects: recall 95.3% to 100%, end line exact 97.1% to 99.6%. TypeScript and Rust extractors have unit tests but were not measured on real code.
+- **Callers and refs accuracy (v0.2)**, scored on (file, line, name) sets by `go test ./internal/code -run Accuracy -v`:
+  - Go, exact path vs an independent `go/ast` pass over this repository: calls 2,715 of 2,715 (precision 100%, recall 100%), all references 12,406 of 12,406, enclosing symbol of calls correct 2,675 of 2,675. This is the same parser on both sides, so it checks the storage and the enclosing logic, not the parser. It does not measure name ambiguity (see below).
+  - Python, lexical scanner vs Python's `ast` (Name, Attribute, argument, keyword, import and `global` names count as occurrences; definition names do not). Fixture: calls 24/24, refs 83/83. Real code, 821 files from 3 projects: calls precision 100%, recall 100% (iopen 28,882 of 28,883, tequitl 5,792 of 5,792, apgd 492 of 492); references precision 100%, recall 99.98% to 100% (iopen 158,785 of 158,811, tequitl 24,779 of 24,779, apgd 2,522 of 2,522). The `ast` truth was adjusted twice while building the test (import module names, keyword lines): the first run showed 96% reference precision. Those were gaps in the truth set, not in the scanner, but the numbers above are after that tuning.
+  - Lexical scanner run on Go source vs `go/ast` (a proxy for the TypeScript, JavaScript and Rust scanners, which share its code): calls precision 98.7%, recall 100%; references precision 99.8%, recall 99.5%.
+  - **Not measured**: TypeScript, JavaScript, Rust and GDScript against an external parser (no ground-truth tool was used). They share the lexical scanner and have unit tests only, so they stay at `probable` and their numbers are not claimed. Known misses: TypeScript generic calls such as `f<T>(x)`, calls with a space before `(`.
+  - **Name ambiguity is the real limit, not scanner recall.** Of the calls whose name is also defined in the project, 27% in this repository, 18% in tequitl-sat-documents, 16% in apgd_temp and 49% in the iopen replica (it contains a vendored virtualenv) target a name with more than one definition. A name match can mix unrelated functions there. The `ambiguity=N` field and the listed definitions show it on each answer.
+- **Cost of the reference table (v0.2)**: iopen replica, 623 files: first index 0.9 s, 30,203 calls and 163,355 references, 41 MB cache; unchanged re-index 22 ms.
 - **Speed**, 10,000 records: rebuild 0.49 s, no-op sync 33 ms, search 37 ms, pack 57 ms.
 - **Bounded growth**: over 120 simulated specs the live context stops growing after the stale window and peaks at about half of the unbounded size.
-- **Size**: static binary of about 8 MB. The MCP tool schemas for all 9 tools are about 820 tokens.
+- **Size**: static binary of about 8 MB. The MCP tool schemas for all 11 tools are about 1,010 tokens (they were about 820 for 9 tools in v0.1: two read tools and five handoff fields added about 190).
 
 Reproduce:
 
 ```bash
 make build
+go test ./internal/code -run Accuracy -v   # prints the precision and recall lines
+ALUCIDMEM_TEST_PYDIR=/path/to/python/project go test ./internal/code -run AccuracyPythonCorpus -v
 bash scripts/pilot.sh        # replicates 4 real projects under /tmp/am-pilot (originals untouched)
 bash scripts/greenfield.sh   # new project flow, compaction recovery, anchor drift
 ```
@@ -580,7 +566,7 @@ bash scripts/greenfield.sh   # new project flow, compaction recovery, anchor dri
 | Search or pack looks stale or wrong | `alucidmem rebuild`. |
 | `verify` reports `dup_topic` | Two records share a topic. Keep one, `supersede` or archive the other. |
 | MCP client shows no tools | Run `alucidmem mcp` by hand and paste `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`. Check the client starts it in the project folder (or pass `--dir`). Stdout carries JSON only; logs go to stderr. |
-| `code callers` fails | The optional `codebase-memory-mcp` is not installed, or the project is not indexed in it. |
+| `code callers` shows nothing | Read the `COVERAGE` line. The file or language may not be indexed, the call may be dynamic, or the name may differ. Absence of results is not proof of absence. |
 
 ## Development
 
@@ -599,10 +585,10 @@ cmd/alucidmem/        entry point
 internal/rec/         record model and file format
 internal/store/       files: records, epics, config, archive
 internal/index/       SQLite FTS5 cache
-internal/code/        symbol extractors and anchors
+internal/code/        symbol and reference extractors, anchors, comment tags
 internal/pack/        role bundles
 internal/hygiene/     verify, gc, purge
-internal/adapt/       import sdd, exports, codebase-memory bridge
+internal/adapt/       import sdd and exports
 internal/app/         service layer shared by CLI and MCP
 internal/mcp/         MCP stdio server
 internal/cli/         commands, setup, eval
@@ -612,12 +598,13 @@ scripts/              pilot.sh, greenfield.sh
 
 Design decisions and the frozen contract (schema v1) are in `ARCHITECTURE_ADR.md`. Stack and commands are in `TECH_STACK.md`. The change history is in `DEV_LOG.md`.
 
-Tests cover: record format, upsert and supersede, secret handling, epic limits and caps, concurrent saves, extractors for 5 languages, anchors and drift, hygiene over 120 simulated specs, two Git branches merging, 10,000-record performance, MCP protocol and profiles, a state shared between an MCP session and the CLI, and `setup` merging with backups.
+Tests cover: record format, upsert and supersede, secret handling, epic limits and caps, concurrent saves, extractors for 5 languages, references and callers (precision and recall against `go/ast` and Python `ast`), anchors and drift, epic sizing fields, skill rules, hygiene over 120 simulated specs, two Git branches merging, 10,000-record performance, MCP protocol and profiles, a state shared between an MCP session and the CLI, and `setup` merging with backups.
 
 ## Limits and roadmap
 
-- **Code layer level 2 and 3** (call graph, change impact from a Git diff) are not built. In the 17 projects checked, codebase-memory was mentioned in only 3. The optional bridge covers callers when you need them.
-- **Probable extractors**: Python, GDScript, TypeScript, JavaScript and Rust use light parsing. They can miss or invent a symbol in odd code (definitions inside strings or conditionals). Results show `conf=probable`.
+- **Code layer level 3** (change impact from a Git diff) is not built.
+- **References are name matches.** No type resolution, not even for Go. Two unrelated functions with the same name are not told apart (`ambiguity` shows it). Dynamic calls, reflection and generated code are invisible.
+- **Probable extractors**: Python, GDScript, TypeScript, JavaScript and Rust use light parsing. They can miss or invent a symbol in odd code (definitions inside strings or conditionals). Results show `conf=probable`. The reference scanner is measured only for Python (against `ast`); for TypeScript, JavaScript, Rust and GDScript there is no external ground truth yet, so treat their callers and refs as unmeasured.
 - **Engram export** follows Engram's documented `mem_save` arguments but is untested against a running Engram.
 - **Tool setup** for OpenCode, Grok Build and Antigravity is print-only or based on documentation of other tools. Verify against each tool's docs.
 - **Not yet**: GitHub Releases and a Homebrew tap, a second-model judge for the evals, a test with two real users.

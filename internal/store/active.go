@@ -23,6 +23,38 @@ const (
 	maxBlockers  = 5
 )
 
+// Epic sizing enums, validated on handoff.
+var (
+	SizeValues   = []string{"trivial", "normal", "major"}
+	ImpactValues = []string{"poc", "mvp", "prod", "client-small", "client-large", "strategic"}
+	LaneValues   = []string{"none", "seq", "parallel"}
+	FTValues     = []string{"yes", "no"}
+)
+
+// MaxBudgetChars bounds the free-text epic budget.
+const MaxBudgetChars = 60
+
+// Sizing renders the sizing fields on one line ("" when none is set).
+func (e *Epic) Sizing() string {
+	var parts []string
+	for _, kv := range [][2]string{{"size", e.Size}, {"impact", e.Impact}, {"lane", e.Lane}, {"ft", e.FT}} {
+		if kv[1] != "" {
+			parts = append(parts, kv[0]+"="+kv[1])
+		}
+	}
+	if e.Budget != "" {
+		parts = append(parts, fmt.Sprintf("budget=%q", e.Budget))
+	}
+	return strings.Join(parts, " ")
+}
+
+func checkEnum(field, v string, allowed []string) error {
+	if v == "" || containsStr(allowed, v) {
+		return nil
+	}
+	return fmt.Errorf("store: invalid %s %q (%s)", field, v, strings.Join(allowed, "|"))
+}
+
 // Epic is the active (RAM-like) memory of one concurrent epic.
 type Epic struct {
 	Epic      string
@@ -35,6 +67,11 @@ type Epic struct {
 	Session   string
 	Updated   string
 	Inv       string // immutable invariants line
+	Size      string // trivial | normal | major
+	Impact    string // poc | mvp | prod | client-small | client-large | strategic
+	Lane      string // none | seq | parallel
+	Budget    string // free text, max 60 chars
+	FT        string // yes | no
 	Blockers  []string
 	Decisions []string
 	Files     []string
@@ -51,6 +88,11 @@ type HandoffInput struct {
 	Spec       string
 	Session    string
 	Inv        string
+	Size       string
+	Impact     string
+	Lane       string
+	Budget     string
+	FT         string
 	ForceInv   bool
 	Decisions  []string
 	Blockers   []string
@@ -70,7 +112,8 @@ func (e *Epic) Format() string {
 	var b strings.Builder
 	b.WriteString("---\n")
 	for _, kv := range [][2]string{{"epic", e.Epic}, {"status", e.Status}, {"role", e.Role}, {"task", e.Task},
-		{"step", e.Step}, {"next", e.Next}, {"spec", e.Spec}, {"session", e.Session}, {"updated", e.Updated}, {"inv", e.Inv}} {
+		{"step", e.Step}, {"next", e.Next}, {"spec", e.Spec}, {"session", e.Session}, {"updated", e.Updated}, {"inv", e.Inv},
+		{"size", e.Size}, {"impact", e.Impact}, {"lane", e.Lane}, {"budget", e.Budget}, {"ft", e.FT}} {
 		if kv[1] != "" {
 			b.WriteString(kv[0] + ": " + oneLine(kv[1]) + "\n")
 		}
@@ -132,6 +175,16 @@ func parseEpic(text string) (*Epic, error) {
 			e.Updated = v
 		case "inv":
 			e.Inv = v
+		case "size":
+			e.Size = v
+		case "impact":
+			e.Impact = v
+		case "lane":
+			e.Lane = v
+		case "budget":
+			e.Budget = v
+		case "ft":
+			e.FT = v
 		}
 	}
 	var cur *[]string
@@ -193,7 +246,18 @@ func (s *Store) Handoff(in HandoffInput) (*Epic, []string, error) {
 	if !ValidEpic(in.Epic) {
 		return nil, nil, fmt.Errorf("store: invalid epic slug %q (use a-z 0-9 _ -)", in.Epic)
 	}
-	for _, v := range append(append([]string{in.Task, in.Step, in.Next, in.Inv}, in.Decisions...), in.Blockers...) {
+	for _, c := range []struct {
+		f, v string
+		ok   []string
+	}{{"size", in.Size, SizeValues}, {"impact", in.Impact, ImpactValues}, {"lane", in.Lane, LaneValues}, {"ft", in.FT, FTValues}} {
+		if err := checkEnum(c.f, c.v, c.ok); err != nil {
+			return nil, nil, err
+		}
+	}
+	if n := len([]rune(in.Budget)); n > MaxBudgetChars {
+		return nil, nil, fmt.Errorf("store: budget is %d chars, max %d", n, MaxBudgetChars)
+	}
+	for _, v := range append(append([]string{in.Task, in.Step, in.Next, in.Inv, in.Budget}, in.Decisions...), in.Blockers...) {
 		if f := redact.Scan(v); len(f) > 0 {
 			return nil, nil, fmt.Errorf("store: secret detected in hand-off (%s)", f[0].Name)
 		}
@@ -239,6 +303,11 @@ func (s *Store) Handoff(in HandoffInput) (*Epic, []string, error) {
 	set(&e.Next, in.Next)
 	set(&e.Spec, in.Spec)
 	set(&e.Session, in.Session)
+	set(&e.Size, in.Size)
+	set(&e.Impact, in.Impact)
+	set(&e.Lane, in.Lane)
+	set(&e.Budget, oneLine(in.Budget))
+	set(&e.FT, in.FT)
 	if in.Inv != "" {
 		if e.Inv != "" && e.Inv != in.Inv && !in.ForceInv {
 			return nil, nil, errors.New("store: invariants are immutable once set (use force to override)")

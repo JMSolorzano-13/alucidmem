@@ -1,9 +1,6 @@
 package adapt
 
 import (
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
 )
 
@@ -25,22 +22,4 @@ func TestEpicFromStateDialects(t *testing.T) {
 			t.Errorf("%s: got epic=%q role=%q next=%q status=%q", c.name, in.Epic, in.Role, in.Next, in.Status)
 		}
 	}
-}
-
-func TestCBMBridgeOptional(t *testing.T) {
-	if _, err := exec.LookPath("codebase-memory-mcp"); err != nil {
-		if _, e := CBMCallers(t.TempDir(), "x"); e == nil {
-			t.Fatal("must error clearly when the optional tool is absent")
-		}
-		t.Skip("codebase-memory-mcp not installed")
-	}
-	root := os.Getenv("ALUCIDMEM_TEST_CBM_ROOT")
-	if root == "" {
-		t.Skip("set ALUCIDMEM_TEST_CBM_ROOT to an indexed project and ALUCIDMEM_TEST_CBM_FN to a function")
-	}
-	out, err := CBMCallers(root, os.Getenv("ALUCIDMEM_TEST_CBM_FN"))
-	if err != nil || !strings.Contains(out, "callers") {
-		t.Fatalf("bridge failed: %v\n%s", err, out)
-	}
-	t.Log(out)
 }

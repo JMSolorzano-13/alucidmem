@@ -21,7 +21,7 @@ import (
 )
 
 // Version is overridden at build time with -ldflags.
-var Version = "0.1.0-dev"
+var Version = "0.2.0"
 
 const usage = `alucidmem - memory for AI dev agents (active epics + project context)
 
@@ -31,7 +31,9 @@ const usage = `alucidmem - memory for AI dev agents (active epics + project cont
   get KEY | touch KEY | search QUERY [--type T]... [--limit N]
   pack --role R [--epic E] [--query Q] [--budget N]
   handoff --epic E [--status S --role R --task T --step S --next N --spec ID --inv L] [--decision D]... [--blocker B]... [--file F]... [--clear-blockers] [--force-inv]
-  code index | outline PATH | find PATTERN | callers NAME
+                    [--size trivial|normal|major] [--impact poc|mvp|prod|client-small|client-large|strategic]
+                    [--lane none|seq|parallel] [--budget TEXT<=60] [--ft yes|no]
+  code index | outline PATH | find PATTERN | refs NAME | callers NAME [--limit N] | comments [PATH...] [--tag PREFIX]...
   verify                                    read-only health check (exit 1 on errors)
   gc [--apply] | purge-archive --days N [--apply --yes] | rebuild | migrate
   import sdd PATH [--apply]                 import an .sdd-skill folder (dry-run by default)
@@ -292,6 +294,11 @@ func dispatch(cmd string, args []string, e env) (int, error) {
 		c.fs.StringVar(&in.Session, "session", "", "session id")
 		c.fs.StringVar(&in.Inv, "inv", "", "invariants line")
 		c.fs.BoolVar(&in.ForceInv, "force-inv", false, "override invariants")
+		c.fs.StringVar(&in.Size, "size", "", "trivial|normal|major")
+		c.fs.StringVar(&in.Impact, "impact", "", "poc|mvp|prod|client-small|client-large|strategic")
+		c.fs.StringVar(&in.Lane, "lane", "", "none|seq|parallel")
+		c.fs.StringVar(&in.Budget, "budget", "", "free text, max 60 chars (e.g. tokens=200k rounds=3)")
+		c.fs.StringVar(&in.FT, "ft", "", "yes|no")
 		c.fs.BoolVar(&in.ClearBlock, "clear-blockers", false, "clear blockers first")
 		c.fs.Var(&dec, "decision", "decision (repeatable)")
 		c.fs.Var(&blk, "blocker", "blocker (repeatable)")
@@ -307,11 +314,14 @@ func dispatch(cmd string, args []string, e env) (int, error) {
 		defer a.Close()
 		return emit(e, res(a.Handoff(in)))
 	case "code":
+		limit := c.fs.Int("limit", 0, "max rows for refs, callers, comments")
+		var tags multi
+		c.fs.Var(&tags, "tag", "comment tag prefix for `code comments` (repeatable)")
 		if err := c.parse(args); err != nil {
 			return 2, err
 		}
 		if len(c.pos) < 1 {
-			return 2, errors.New("code needs: index | outline PATH | find PATTERN | callers NAME")
+			return 2, errors.New("code needs: index | outline PATH | find PATTERN | refs NAME | callers NAME | comments [PATH...]")
 		}
 		a, err := c.open()
 		if err != nil {
@@ -326,8 +336,16 @@ func dispatch(cmd string, args []string, e env) (int, error) {
 			return emit(e, res(a.CodeOutline(rest)))
 		case "find":
 			return emit(e, res(a.CodeFind(rest, 20)))
-		case "callers":
-			return emit(e, res(adapt.CBMCallers(a.St.Root, rest)))
+		case "refs", "callers":
+			if len(c.pos) != 2 {
+				return 2, fmt.Errorf("code %s needs one NAME", sub)
+			}
+			if sub == "callers" {
+				return emit(e, res(a.CodeCallers(c.pos[1], *limit)))
+			}
+			return emit(e, res(a.CodeRefs(c.pos[1], *limit)))
+		case "comments":
+			return emit(e, res(a.CodeComments(c.pos[1:], tags, *limit)))
 		}
 		return 2, fmt.Errorf("unknown code subcommand %q", sub)
 	case "gc":
@@ -481,7 +499,7 @@ func setup(args []string, e env) (int, error) {
 			"claude-code": "project-scope MCP file",
 			"cursor":      "project-scope MCP file",
 			"grok":        "Grok Build reads Claude/Cursor MCP files through its compat layer; verify with its /mcp view",
-			"antigravity": "path taken from codebase-memory-mcp docs; verify against Antigravity docs",
+			"antigravity": "path not verified against Antigravity docs; check it",
 		}[tool]
 		path := filepath.Join(*dir, rel)
 		fmt.Fprintf(e.out, "SETUP %s file=%s (%s)\n", tool, path, note)
@@ -542,9 +560,9 @@ func mergeMCPFile(path string, add map[string]any, out io.Writer) error {
 
 const instructions = `alucidmem agent protocol (add to AGENTS.md / CLAUDE.md / rules)
 1 start of session or after compaction: mem_pack role=<role> epic=<slug> query=<task keywords>
-2 before changing code: code_find / code_outline; check STALE and anchor_state in results
-3 at every role hand-off: mem_handoff epic=<slug> role task step next [decisions files]
-4 durable knowledge only: mem_save type topic body owner [anchor=path#symbol]; reuse topic to update
+2 before changing code: code_find / code_outline; impact of a change: code_callers / code_refs NAME (read the COVERAGE line: absence of results is not proof of absence); check STALE and anchor_state
+3 at every role hand-off: mem_handoff epic=<slug> role task step next [decisions files]; sizing at planning: size=trivial|normal|major impact=poc|mvp|prod|client-small|client-large|strategic lane=none|seq|parallel budget=<=60 chars ft=yes|no
+4 durable knowledge only: mem_save type topic body owner [anchor=path#symbol]; reuse topic to update; guardrail and skill bodies need a CHECK: line; max_skills applies
 5 never store secrets, raw logs or chat; comments in code only if not already in memory
 6 end of spec: mem_verify; fix errors; stale records: re-verify with touch or supersede
 ` + "\n"

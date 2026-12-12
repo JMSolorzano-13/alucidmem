@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS codefiles(path TEXT PRIMARY KEY, mtime INTEGER, size 
 CREATE TABLE IF NOT EXISTS symbols(path TEXT, qname TEXT, kind TEXT, sig TEXT, start INTEGER, end INTEGER,
   hash TEXT, lang TEXT, conf TEXT, PRIMARY KEY(path, qname, start));
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(qname);
+CREATE TABLE IF NOT EXISTS refs(path TEXT, line INTEGER, name TEXT, enclosing TEXT, kind TEXT,
+  PRIMARY KEY(path, line, name, kind)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS refs_name ON refs(name);
 `
 
 // Open opens (creating if needed) the cache for a store.
@@ -58,7 +61,7 @@ func (d *DB) Close() error { return d.SQL.Close() }
 
 // Reset drops all derived data.
 func (d *DB) Reset() error {
-	for _, t := range []string{"recfiles", "recs", "rec_fts", "codefiles", "symbols"} {
+	for _, t := range []string{"recfiles", "recs", "rec_fts", "codefiles", "symbols", "refs"} {
 		if _, err := d.SQL.Exec("DELETE FROM " + t); err != nil {
 			return fmt.Errorf("index: reset %s: %w", t, err)
 		}

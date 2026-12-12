@@ -3,13 +3,11 @@
 Scope: why alucidmem is built this way. Agent-facing text is terse (key=value). Contract v0 is at the end.
 
 ## ADR-001 Build, do not adopt (2026-12-11)
-- decision: build own memory in Go. engram and codebase-memory-mcp stay as design references and optional adapters.
+- decision: build own memory in Go. engram stays a design reference and an export target.
 - P0 facts (17 projects with `.sdd-skill/` under ~/SWE):
   - `.sdd-skill/` size: 120 KB to 2.4 MB per project; 26 to 193 files; role prompts copied per project (21,660 bytes each).
   - resume load of old flow (state.md + context_ai.md + active spec files + implementer prompt): median ~3,100 tokens without active spec; 8,900 to 12,700 tokens with active spec (sprint-swiftbar 8,863; apgd_temp 12,673; code_iopendeployer 9,806).
-  - codebase-memory use in `history/decisions.log`: 3 of 17 projects. 37 mentions in codebase-kanban-mcp (the tool's own fork), 2 in raycast-brave-opener, 1 in tequitl-sat-documents, 0 in the other 14.
   - language mix of those projects: Python dominant (Odoo: 2,765 / 4,757 / 3,430 files), then Go, TS/JS, Rust, GDScript. Bash and Markdown are common but not code-indexed.
-  - codebase-memory-mcp on this machine: binary 296 MB, cache 277 MB for 7 projects (largest index 140 MB), daemon + watchers + web UI, 17 MCP tools, install writes config for up to 47 clients, requires exact same build across processes, shared graph artifact in Git grows without bound (its README reports ~6 GB over ~350 commits).
   - engram: Go binary, SQLite+FTS5 in `~/.engram`, MCP tools (27), topic_key upsert, Git sync chunks. Memory lives outside the repo. `mem_save` args verified in DOCS.md: title, type(decision|architecture|bugfix|pattern|config|discovery|learning), scope, topic_key, content.
 - consequence: asdd needs memory that is files in the repo, one binary, few tools, hygiene built in.
 
@@ -25,7 +23,7 @@ Scope: why alucidmem is built this way. Agent-facing text is terse (key=value). 
 
 ## ADR-004 Code layer levels (2026-12-11)
 - decision v1: level 1 only = symbol index (name, kind, signature, line range, hash, language, confidence) + anchors from records to symbols.
-- level 2 (calls/imports) and level 3 (diff impact): deferred. Evidence: codebase-memory used in 3/17 projects; call-graph value not demonstrated. Optional bridge: `alucidmem code callers NAME` shells out to codebase-memory-mcp when installed (level 4).
+- level 2 (refs/callers): deferred in v0.1, built natively in v0.2 (ADR-009). Level 3 (diff impact): deferred.
 - extractors: Go via `go/parser` (conf=exact); Python and GDScript via indentation scan; TypeScript, JavaScript, Rust via declaration regex + brace matching (conf=probable). Coverage is always reported; absence is never claimed without coverage.
 - anchor semantics: `path#qname` binds a record to a symbol hash; `path` binds to a file hash. Hash drift => `anchor_drift` (warn) and `gc` marks the record stale. Missing symbol => `anchor_missing` (error).
 
@@ -45,13 +43,28 @@ Scope: why alucidmem is built this way. Agent-facing text is terse (key=value). 
 - why: pilot run 1 (single blob per file) found ADR-013 only 1 of 2 times; chunked import raised coverage to 14/14 rubric items. Big blobs are bad retrieval units.
 - state.md dialects found in the 17 real projects: `key: value` lines, one-line `key=value` pairs, Spanish `**Spec activa:**` headings. Import parses all three (tested).
 
+## ADR-009 Native refs/callers; external bridge removed (2026-12-11, v0.2)
+- decision: code layer level 2 is native. `refs(path,line,name,enclosing,kind call|ref)` lives in the same SQLite cache and is rebuilt incrementally by `code index` (a cache from an older layer is re-parsed once, tracked by `meta.code_layer`). Go uses `go/ast`; Python, GDScript, TypeScript, JavaScript, Rust use one lexical scanner (comments and strings skipped, `call` = identifier directly followed by `(`, enclosing symbol from the symbol index).
+- removed in v0.2: the optional `code callers` bridge to codebase-memory-mcp (an external tool of about 300 MB that 3 of 17 surveyed projects ever mentioned). Native callers cost one table and no runtime dependency.
+- honesty rules: matching is by name, never by type. Every answer ends with a coverage line (files, languages, confidence per language, "absence of results is not proof of absence unless the code is within this coverage") and reports `ambiguity=N` definitions sharing the name. Confidence: Go `exact` (syntax), others `probable`.
+- evidence (see DEV_LOG): Python lexical vs `ast` on 821 real files: calls recall 100%, refs recall 99.98%; Go exact vs go/ast on this repo 100% (same parser, consistency only). TypeScript/JavaScript/Rust/GDScript unmeasured against an external parser. 16-49% of calls to project-defined names hit an ambiguous name: that, not scanner recall, is the main error source.
+- cost: refs of 623 Python files = 163k rows, 41 MB cache, 0.9 s first index. Plain references skip names of 1 char and noise names (self, cls, this, nil, None, true, false, null); calls are never filtered.
+
+## ADR-010 Epic sizing fields (2026-12-11, v0.2)
+- decision: epic front matter gains `size` (trivial|normal|major), `impact` (poc|mvp|prod|client-small|client-large|strategic), `lane` (none|seq|parallel), `budget` (free text <=60 chars), `ft` (yes|no). Optional, validated on handoff, mutable (only `inv` stays immutable), shown by `status`/`epics`, emitted in `pack`, counted inside the 800-token cap. Old epic files without them load unchanged (schema_version stays 1).
+- why: asdd/agrill decide lane and effort per epic; the values must survive compaction and reach every role without a separate feature record.
+
+## ADR-011 Skill rules and comment tags (2026-12-11, v0.2)
+- decision: a `skill` body needs a `CHECK:` line (`verify` error `skill_missing_check`; save does not reject, same style as guardrail). `max_skills` (default 12): save refuses a new active skill over the cap, updates of an existing topic pass; `verify` warns `skills_over_cap`. Skills join the pack of planner, implementer, review, tester after their existing types, so always-on guardrail and quality_profile keep priority.
+- `code comments [PATH...]` lists comment lines whose text starts with a configurable tag (`comment_tags`, default `@sdd-,@asdd-,@human-debug`) with a token estimate per file. It measures comment overhead only; it dedupes and edits nothing.
+
 ## Pilot evidence (P7, 2026-12-11; estimates are bytes/4, not a tokenizer)
 - resume load vs `pack` (budget 1,500, query by task): apgd_temp 12,673 -> 1,488 tok; tequitl-sat-documents 4,968 -> 595; code_iopendeployer 9,806 -> 996; go-sat-carta 3,797 -> 1,767 (no active epic: architect pack, not a true resume). Greenfield recovery after simulated compaction: 277 tok.
 - retrieval rubric (14 tasks on 4 replicas, 4 on greenfield, rubric written before first run, ground truth from `.sdd-skill/` sources): run1 blob import mean 8.1/8.8/10/10; run2 chunked import 9.5/9.75/10/8.7 (budget overshoot and a case-insensitive noise check cost points); run3 after budget reserve and case-sensitive STALE check: 10/10 on all 18 tasks. Judge by another model: not run (limit of this eval).
 - code layer accuracy vs Python `ast` (def/class): iopen 7,604 symbols recall 95.3%, end line exact 99.4%; tequitl 1,062 recall 100%, end exact 99.6%; apgd 104 recall 100%, end exact 97.1%; gosat 16 recall 100%. Extras (iopen 450) are probable false positives (defs inside strings/conditionals); output carries `conf=probable`. TypeScript/Rust extractors are unit-tested only, not measured on real corpora.
 - repeatability: two consecutive pilot runs give identical scores and tokens (recency ties are broken by topic, not random id; run-to-run variance was found and fixed).
 - speed: 10,000 records rebuild 0.49 s, no-op sync 33 ms, search 37 ms, pack 57 ms; code re-index of 623 files unchanged 48 ms.
-- size: static binary 7.7 MB (4 platforms, CGO-free) vs 296 MB codebase-memory-mcp; MCP tool schemas for all 9 tools ~820 tokens.
+- size: static binary 7.7 MB (4 platforms, CGO-free); MCP tool schemas for all 9 tools ~820 tokens (v0.2: 11 tools ~1,010).
 - not done: tree-sitter/ctags spikes (decision rests on usage data and the measured accuracy above); two real users (team test merges two git branches locally); Homebrew tap (waits on private/public decision).
 
 ## Human summary (ASD-STE100 style)
@@ -67,7 +80,6 @@ flowchart LR
   Context --> Files
   Files --> Cache[(SQLite FTS5 cache)]
   Code --> Cache
-  Code -. optional .-> CBM[codebase-memory-mcp]
 ```
 
 ---
@@ -149,3 +161,13 @@ one file per record, ids collision-free (random 6 hex), `last_verified` and `sta
 
 ## Hygiene policy
 triggers: spec closure (asdd), on demand. `verify` read-only: invalid, secret, stale_age, anchor_drift, anchor_missing, supersedes_missing, guardrail_unverifiable, log_oversized, dup_topic, single_quality_profile, guardrail_limit, skill_near_duplicate, context_oversized, epic_limit, epic_expired. `gc` actions: archive_record, compact_log, mark_stale, archive_epic.
+
+---
+
+# CONTRACT v0.2 delta (additive; schema_version stays 1)
+
+- config adds `max_skills` (12) and `comment_tags`. Epic front matter adds `size impact lane budget ft`.
+- CLI: `code{index,outline,find,refs,callers,comments}`; `handoff --size --impact --lane --budget --ft`; `code callers` no longer shells out to anything.
+- MCP read profile: `mem_pack mem_search mem_get mem_status code_find code_outline code_refs code_callers`; `mem_handoff` accepts `size impact lane budget ft`. 11 tools, ~1,010 schema tokens.
+- verify adds `skill_missing_check` (error) and `skills_over_cap` (warn). Pack: `skill` appended to planner, implementer, review, tester types.
+- refs output always ends with the COVERAGE line; `ambiguity=N` counts definitions sharing the bare name.

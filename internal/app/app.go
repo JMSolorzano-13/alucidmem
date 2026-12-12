@@ -193,6 +193,13 @@ func (a *App) Handoff(in store.HandoffInput) (string, error) {
 	return out, nil
 }
 
+func sizingSuffix(e *store.Epic) string {
+	if sz := e.Sizing(); sz != "" {
+		return " " + sz
+	}
+	return ""
+}
+
 // Epics lists epics.
 func (a *App) Epics() (string, error) {
 	es, err := a.St.ListEpics()
@@ -203,8 +210,11 @@ func (a *App) Epics() (string, error) {
 	for _, e := range es {
 		if a.human() {
 			fmt.Fprintf(&b, "Epic %s is %s. Role: %s. Task: %s. Next: %s.\n", e.Epic, e.Status, e.Role, e.Task, e.Next)
+			if sz := e.Sizing(); sz != "" {
+				fmt.Fprintf(&b, "Sizing: %s.\n", sz)
+			}
 		} else {
-			fmt.Fprintf(&b, "EPIC %s status=%s role=%s task=%q next=%q updated=%s tok=%d\n", e.Epic, e.Status, e.Role, e.Task, e.Next, e.Updated, e.Tokens())
+			fmt.Fprintf(&b, "EPIC %s status=%s role=%s task=%q next=%q updated=%s tok=%d%s\n", e.Epic, e.Status, e.Role, e.Task, e.Next, e.Updated, e.Tokens(), sizingSuffix(e))
 		}
 	}
 	if len(es) == 0 {
@@ -247,6 +257,9 @@ func (a *App) Status() (string, error) {
 		fmt.Fprintf(&b, "The project is %s.\nThe memory has %d records.\n%d of %d epics are active.\n", a.St.Cfg.Project, total, active, a.St.Cfg.MaxEpics)
 		for _, e := range es {
 			fmt.Fprintf(&b, "Epic %s is %s. The next step is: %s.\n", e.Epic, e.Status, e.Next)
+			if sz := e.Sizing(); sz != "" {
+				fmt.Fprintf(&b, "Sizing: %s.\n", sz)
+			}
 		}
 		b.WriteString("\n```mermaid\nflowchart LR\n  P[Project] --> R[Records " + fmt.Sprint(total) + "]\n")
 		for i, e := range es {
@@ -260,7 +273,7 @@ func (a *App) Status() (string, error) {
 		fmt.Fprintf(&b, "  %s=%d\n", k, counts[k])
 	}
 	for _, e := range es {
-		fmt.Fprintf(&b, "  EPIC %s status=%s role=%s next=%q\n", e.Epic, e.Status, e.Role, e.Next)
+		fmt.Fprintf(&b, "  EPIC %s status=%s role=%s next=%q%s\n", e.Epic, e.Status, e.Role, e.Next, sizingSuffix(e))
 	}
 	if len(langs) > 0 {
 		var parts []string
@@ -362,6 +375,119 @@ func (a *App) CodeFind(pattern string, limit int) (string, error) {
 	fmt.Fprintf(&b, "FIND %q n=%d\n", pattern, len(syms))
 	for _, s := range syms {
 		b.WriteString("  " + symLine(s) + "\n")
+	}
+	return b.String(), nil
+}
+
+func coverageLine(cov *code.Coverage, langs map[string]int, human bool) string {
+	var lp, cp []string
+	files := 0
+	for _, l := range code.SortedKeys(langs) {
+		lp = append(lp, fmt.Sprintf("%s=%d", l, langs[l]))
+		cp = append(cp, l+":"+code.RefConfidence(l))
+		files += langs[l]
+	}
+	skipped := ""
+	if cov != nil && cov.SkippedLarge+cov.SkippedSecret > 0 {
+		skipped = fmt.Sprintf(" skipped_large=%d skipped_secret=%d", cov.SkippedLarge, cov.SkippedSecret)
+	}
+	if human {
+		return fmt.Sprintf("Coverage: %d files indexed (%s). Confidence: %s. Absence of results is not proof of absence unless the code is within this coverage.\n",
+			files, strings.Join(lp, ", "), strings.Join(cp, ", "))
+	}
+	return fmt.Sprintf("COVERAGE files=%d langs=[%s] confidence=[%s]%s | name match, no type resolution; absence of results is not proof of absence unless the code is within this coverage\n",
+		files, strings.Join(lp, " "), strings.Join(cp, " "), skipped)
+}
+
+// CodeRefs lists all references of a name (calls and plain uses).
+func (a *App) CodeRefs(name string, limit int) (string, error) { return a.codeRefs(name, false, limit) }
+
+// CodeCallers lists call sites of a name only.
+func (a *App) CodeCallers(name string, limit int) (string, error) {
+	return a.codeRefs(name, true, limit)
+}
+
+func (a *App) codeRefs(name string, callsOnly bool, limit int) (string, error) {
+	cov, err := code.Index(a.DB.SQL, a.St.Root)
+	if err != nil {
+		return "", err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	r, err := code.Refs(a.DB.SQL, name, callsOnly, limit)
+	if err != nil {
+		return "", err
+	}
+	langs, err := code.Languages(a.DB.SQL)
+	if err != nil {
+		return "", err
+	}
+	label := "REFS"
+	if callsOnly {
+		label = "CALLERS"
+	}
+	var b strings.Builder
+	if a.human() {
+		fmt.Fprintf(&b, "%s of %s: %d matches in %d files. %d definitions share this name.\n", strings.ToLower(label), r.Name, r.Total, r.Files, r.Ambiguity)
+	} else {
+		fmt.Fprintf(&b, "%s name=%s n=%d files=%d ambiguity=%d\n", label, r.Name, r.Total, r.Files, r.Ambiguity)
+	}
+	if r.Ambiguity > 1 {
+		for _, d := range r.Defs {
+			fmt.Fprintf(&b, "  def %s#%s L%d\n", d.Path, d.QName, d.Start)
+		}
+	}
+	prev := ""
+	for _, x := range r.Refs {
+		if x.Path != prev {
+			b.WriteString(x.Path + "\n")
+			prev = x.Path
+		}
+		in := x.Enclosing
+		if in == "" {
+			in = "-"
+		}
+		if callsOnly {
+			fmt.Fprintf(&b, "  L%d in %s\n", x.Line, in)
+		} else {
+			fmt.Fprintf(&b, "  L%d in %s %s\n", x.Line, in, x.Kind)
+		}
+	}
+	if r.Total > len(r.Refs) {
+		fmt.Fprintf(&b, "  ...+%d more (raise limit)\n", r.Total-len(r.Refs))
+	}
+	b.WriteString(coverageLine(cov, langs, a.human()))
+	return b.String(), nil
+}
+
+// CodeComments lists header-tag comment lines with token estimates.
+func (a *App) CodeComments(paths, tags []string, limit int) (string, error) {
+	if len(tags) == 0 {
+		tags = a.St.Cfg.CommentTags
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	rep, err := code.Comments(a.St.Root, paths, tags)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "COMMENTS tags=[%s] scanned=%d files=%d lines=%d tok=%d\n", strings.Join(rep.Tags, " "), rep.Scanned, len(rep.Files), rep.Lines, rep.Tokens)
+	shown := 0
+	for _, f := range rep.Files {
+		fmt.Fprintf(&b, "%s lines=%d tok=%d\n", f.Path, len(f.Lines), f.Tokens)
+		for _, l := range f.Lines {
+			if shown >= limit {
+				break
+			}
+			fmt.Fprintf(&b, "  L%d tok=%d | %s\n", l.Line, l.Tokens, l.Text)
+			shown++
+		}
+	}
+	if rep.Lines > shown {
+		fmt.Fprintf(&b, "  ...+%d more lines (raise limit)\n", rep.Lines-shown)
 	}
 	return b.String(), nil
 }

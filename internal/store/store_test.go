@@ -218,3 +218,84 @@ func TestBodySizeCap(t *testing.T) {
 		t.Fatal("oversized body must be refused")
 	}
 }
+
+func TestEpicSizingFieldsPersistValidateAndCap(t *testing.T) {
+	st := newStore(t)
+	e, _, err := st.Handoff(HandoffInput{Epic: "e1", Role: "planner", Task: "t", Inv: "gates",
+		Size: "major", Impact: "client-large", Lane: "parallel", Budget: "tokens=200k rounds=3", FT: "yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetEpic("e1")
+	if err != nil || got.Size != "major" || got.Impact != "client-large" || got.Lane != "parallel" || got.Budget != "tokens=200k rounds=3" || got.FT != "yes" {
+		t.Fatalf("not persisted: %+v %v", got, err)
+	}
+	if got.Sizing() != `size=major impact=client-large lane=parallel ft=yes budget="tokens=200k rounds=3"` {
+		t.Fatalf("sizing line: %s", got.Sizing())
+	}
+	if e.Tokens() != got.Tokens() || !strings.Contains(got.Format(), "budget: tokens=200k rounds=3") {
+		t.Fatal("sizing fields must count toward the epic token cap")
+	}
+	// mutable, and unset fields stay
+	if _, _, err := st.Handoff(HandoffInput{Epic: "e1", Size: "normal", Lane: "seq"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetEpic("e1")
+	if got.Size != "normal" || got.Lane != "seq" || got.Impact != "client-large" || got.FT != "yes" {
+		t.Fatalf("partial update wrong: %+v", got)
+	}
+	// invariants rule unchanged
+	if _, _, err := st.Handoff(HandoffInput{Epic: "e1", Inv: "other"}); err == nil {
+		t.Fatal("inv must stay immutable")
+	}
+	for name, in := range map[string]HandoffInput{
+		"size":   {Epic: "e1", Size: "huge"},
+		"impact": {Epic: "e1", Impact: "client"},
+		"lane":   {Epic: "e1", Lane: "fast"},
+		"ft":     {Epic: "e1", FT: "maybe"},
+		"budget": {Epic: "e1", Budget: strings.Repeat("x", MaxBudgetChars+1)},
+		"secret": {Epic: "e1", Budget: "password = hunter2hunter2"},
+	} {
+		if _, _, err := st.Handoff(in); err == nil {
+			t.Fatalf("%s must be refused", name)
+		}
+	}
+	// the 800-token cap still binds with sizing present
+	st.Cfg.ActiveCapTokens = 60
+	if _, _, err := st.Handoff(HandoffInput{Epic: "e1", Task: strings.Repeat("long task ", 30)}); err == nil {
+		t.Fatal("cap must still apply")
+	}
+	// older epic files without the fields still load
+	old := "---\nepic: e9\nstatus: active\nrole: planner\nupdated: 2026-12-11\n---\n## blockers\n## decisions\n## files\n"
+	e9, err := parseEpic(old)
+	if err != nil || e9.Size != "" || e9.Sizing() != "" {
+		t.Fatalf("legacy epic: %+v %v", e9, err)
+	}
+}
+
+func TestSkillCapAllowsUpdatesOfExistingTopic(t *testing.T) {
+	st := newStore(t)
+	if st.Cfg.MaxSkills != 12 {
+		t.Fatalf("default max_skills must be 12, got %d", st.Cfg.MaxSkills)
+	}
+	st.Cfg.MaxSkills = 2
+	body := func(i int) string { return fmt.Sprintf("skill %d\nCHECK: run test %d", i, i) }
+	for i := 0; i < 2; i++ {
+		if _, err := st.Save(&rec.Record{Type: "skill", Topic: fmt.Sprintf("s%d", i), Owner: "o", Body: body(i)}, SaveOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Save(&rec.Record{Type: "skill", Topic: "s2", Owner: "o", Body: body(2)}, SaveOpts{}); err == nil {
+		t.Fatal("new active skill over the cap must be refused")
+	}
+	if _, err := st.Save(&rec.Record{Type: "skill", Topic: "s0", Owner: "o", Body: body(9)}, SaveOpts{}); err != nil {
+		t.Fatalf("update of an existing topic must pass: %v", err)
+	}
+	if err := st.saveConfig(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := open(st.Dir)
+	if err != nil || again.Cfg.MaxSkills != 2 || len(again.Cfg.CommentTags) != 3 {
+		t.Fatalf("config round trip: %+v %v", again.Cfg, err)
+	}
+}

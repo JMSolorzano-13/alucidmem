@@ -18,6 +18,8 @@ import (
 	"github.com/JMSolorzano-13/alucidmem/internal/store"
 )
 
+var checkLineRe = regexp.MustCompile(`(?m)^CHECK:\s*\S`)
+
 // Issue is one verify finding.
 type Issue struct {
 	Severity string // error | warn
@@ -74,8 +76,11 @@ func Verify(st *store.Store, db *index.DB) ([]Issue, error) {
 				add("warn", "supersedes_missing", r.ID, "supersedes unknown id "+r.Supersedes)
 			}
 		}
-		if r.Type == "guardrail" && !regexp.MustCompile(`(?m)^CHECK:\s*\S`).MatchString(r.Body) {
+		if r.Type == "guardrail" && !checkLineRe.MatchString(r.Body) {
 			add("warn", "guardrail_unverifiable", r.ID, "no CHECK: line (a guardrail must be checkable)")
+		}
+		if r.Type == "skill" && !checkLineRe.MatchString(r.Body) {
+			add("error", "skill_missing_check", r.ID, "no CHECK: line (a skill must state how to verify its result)")
 		}
 		if r.Type == "log" {
 			if n := strings.Count(r.Body, "\n") + 1; n > st.Cfg.LogMaxLines {
@@ -111,6 +116,15 @@ func Verify(st *store.Store, db *index.DB) ([]Issue, error) {
 	}
 	if g > st.Cfg.MaxGuardrails {
 		add("error", "guardrail_limit", "guardrail", fmt.Sprintf("%d active > max_guardrails=%d", g, st.Cfg.MaxGuardrails))
+	}
+	nSkills := 0
+	for _, r := range all {
+		if r.Type == "skill" && r.Status == "active" {
+			nSkills++
+		}
+	}
+	if nSkills > st.Cfg.MaxSkills {
+		add("warn", "skills_over_cap", "skill", fmt.Sprintf("%d active > max_skills=%d", nSkills, st.Cfg.MaxSkills))
 	}
 	add2 := nearDuplicateSkills(all)
 	for _, s := range add2 {

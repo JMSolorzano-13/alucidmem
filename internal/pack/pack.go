@@ -13,11 +13,11 @@ import (
 
 // roleTypes lists, per role, the record types it may receive, in priority order.
 var roleTypes = map[string][]string{
-	"planner":     {"rule", "guardrail", "glossary", "feature", "adr", "reference"},
+	"planner":     {"rule", "guardrail", "glossary", "feature", "adr", "reference", "skill"},
 	"architect":   {"architecture", "adr", "rule", "guardrail", "quality_profile", "feature", "function_rule", "stack", "skill", "reference"},
-	"implementer": {"guardrail", "quality_profile", "rule", "function_rule", "feature", "stack"},
-	"review":      {"guardrail", "quality_profile", "rule", "function_rule"},
-	"tester":      {"guardrail", "rule", "feature", "function_rule", "stack"},
+	"implementer": {"guardrail", "quality_profile", "rule", "function_rule", "feature", "stack", "skill"},
+	"review":      {"guardrail", "quality_profile", "rule", "function_rule", "skill"},
+	"tester":      {"guardrail", "rule", "feature", "function_rule", "stack", "skill"},
 	"sentinel":    {"adr", "architecture", "log", "rule"},
 }
 
@@ -94,6 +94,9 @@ func Build(st *store.Store, db *index.DB, o Options) (*Result, error) {
 		line(fmt.Sprintf("EPIC %s status=%s role=%s spec=%s updated=%s", e.Epic, e.Status, e.Role, e.Spec, e.Updated))
 		if e.Inv != "" {
 			line("  inv: " + e.Inv)
+		}
+		if sz := e.Sizing(); sz != "" {
+			line("  sizing: " + sz)
 		}
 		for _, kv := range [][2]string{{"task", e.Task}, {"step", e.Step}, {"next", e.Next}} {
 			if kv[1] != "" {
