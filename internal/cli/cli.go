@@ -401,12 +401,17 @@ func dispatch(cmd string, args []string, e env) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		mode := "PLAN"
+		mode := "PLAN (dry run, nothing written; add --apply)"
 		if *apply {
 			mode = "IMPORTED"
 		}
 		total := 0
-		fmt.Fprintf(e.out, "IMPORT_SDD %s items=%d\n", mode, len(plan))
+		counts := map[string]int{}
+		for _, p := range plan {
+			counts[p.Kind]++
+		}
+		fmt.Fprintf(e.out, "IMPORT_SDD %s items=%d records=%d epics=%d skipped=%d hints=%d\n", mode,
+			len(plan), counts[adapt.KindRecord], counts[adapt.KindEpic], counts[adapt.KindSkipped], counts[adapt.KindHint])
 		for _, p := range plan {
 			total += p.Tokens
 			fmt.Fprintf(e.out, "  %s %s %s tok=%d %s\n", p.Kind, p.Type, p.Topic, p.Tokens, p.Note)

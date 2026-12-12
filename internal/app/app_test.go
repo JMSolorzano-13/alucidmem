@@ -259,6 +259,104 @@ func TestImportSDD(t *testing.T) {
 	}
 }
 
+func TestImportSDDCanonicalTopicsAndReport(t *testing.T) {
+	a := newApp(t)
+	root := t.TempDir()
+	sdd := filepath.Join(root, ".sdd-skill")
+	must := func(rel, c string) {
+		p := filepath.Join(sdd, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(c), 0o644)
+	}
+	must("context_ai.md", "# ctx\nlayers")
+	must("baseline/TECH_STACK.md", "go 1.22")
+	must("docs/constitution.md", "# C\n## VIII. Naming (ADR-004)\nrule a\n## IX. Tests\nrule b\n")
+	must("baseline/ARCHITECTURE_ADR.md", "# A\n## ADR-004 Use sqlite\nbody\n## ADR-005 Use go\nbody\n")
+	must("specs/spec-001-x/spec.md", "# spec")
+	must("specs/active.json", "{}")
+	must("specs/spec-001-x/plan.md", "plan")
+	must("specs/bug-002-y/bug.md", "# bug repro")
+	must("specs/bug-002-y/tasks.md", "t")
+	must("prompts/a.agent", "x")
+	must("prompts/b.agent", "x")
+	must("human/s.md", "x")
+	os.MkdirAll(filepath.Join(root, ".gamedev"), 0o755)
+
+	plan, err := adapt.ImportSDD(a.St, sdd, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range []string{"stack/main", "arch/overview", "constitution/viii-naming-adr-004", "constitution/ix-tests", "adr/adr-004", "spec/spec-001-x", "bug/bug-002-y"} {
+		if _, err := a.St.Get(topic); err != nil {
+			t.Errorf("missing topic %s: %v", topic, err)
+		}
+	}
+	if r, _ := a.St.Get("tech_stack"); r != nil {
+		t.Error("legacy topic tech_stack must not be created")
+	}
+	got := map[string]string{}
+	for _, p := range plan {
+		if p.Kind == adapt.KindSkipped || p.Kind == adapt.KindHint {
+			got[p.Topic] = p.Note
+		}
+	}
+	for _, want := range []string{"prompts/*", "human/*", "specs/*/plan.md", "specs/*/tasks.md", "specs/*", ".gamedev"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("plan lacks report line for %s: %v", want, got)
+		}
+	}
+	if !strings.Contains(got["prompts/*"], "2 file") {
+		t.Errorf("prompts count: %q", got["prompts/*"])
+	}
+}
+
+func TestImportSDDKeepsExistingNonSDDRecords(t *testing.T) {
+	a := newApp(t)
+	save(t, a, SaveParams{Type: "stack", Topic: "stack/main", Owner: "architect", Body: "curated by agent", Source: "inferred"})
+	sdd := t.TempDir()
+	os.MkdirAll(filepath.Join(sdd, "baseline"), 0o755)
+	os.WriteFile(filepath.Join(sdd, "baseline", "TECH_STACK.md"), []byte("from sdd"), 0o644)
+	plan, err := adapt.ImportSDD(a.St, sdd, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := a.St.Get("stack/main")
+	if r == nil || !strings.Contains(r.Body, "curated by agent") {
+		t.Fatalf("existing record overwritten: %+v", r)
+	}
+	kept := false
+	for _, p := range plan {
+		if p.Kind == adapt.KindSkipped && p.Topic == "stack/main" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("plan must report the kept record: %+v", plan)
+	}
+	// a record that did come from .sdd-skill is refreshed on re-import
+	os.WriteFile(filepath.Join(sdd, "baseline", "TECH_STACK.md"), []byte("v2"), 0o644)
+	a2 := newApp(t)
+	for i := 0; i < 2; i++ {
+		if _, err := adapt.ImportSDD(a2.St, sdd, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, _ := a2.St.Get("stack/main"); r == nil || !strings.Contains(r.Body, "v2") {
+		t.Fatalf("sdd-sourced record must stay refreshable: %+v", r)
+	}
+}
+
+func TestImportSDDReportsTruncation(t *testing.T) {
+	a := newApp(t)
+	sdd := t.TempDir()
+	os.MkdirAll(filepath.Join(sdd, "baseline"), 0o755)
+	os.WriteFile(filepath.Join(sdd, "baseline", "DEV_LOG.md"), []byte(strings.Repeat("l\n", 500)), 0o644)
+	plan, _ := adapt.ImportSDD(a.St, sdd, false)
+	if len(plan) != 1 || !strings.Contains(plan[0].Note, "tail kept") {
+		t.Fatalf("truncation must be reported: %+v", plan)
+	}
+}
+
 func TestExports(t *testing.T) {
 	a := newApp(t)
 	save(t, a, SaveParams{Type: "adr", Topic: "db", Owner: "o", Body: "use sqlite"})

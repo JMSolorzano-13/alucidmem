@@ -467,13 +467,15 @@ alucidmem import sdd path/to/.sdd-skill            # plan only
 alucidmem import sdd path/to/.sdd-skill --apply    # write records and the epic
 ```
 
-- `context_ai.md` becomes an `architecture` record.
+- `context_ai.md` becomes the `architecture` record `arch/overview`.
 - `docs/constitution.md` and `baseline/ARCHITECTURE_ADR.md` are split at `## ` headings: one record per section (for example `adr/adr-013`, `constitution/iii-python-code`).
-- `baseline/TECH_STACK.md` becomes `stack`. `docs/agents.md` becomes `reference`.
+- `baseline/TECH_STACK.md` becomes the `stack` record `stack/main`. `docs/agents.md` becomes `reference`. ADR ids name sections only in the ADR file; constitution sections are named by their heading.
 - `baseline/TECH_DEBT.md`, `baseline/DEV_LOG.md`, `history/decisions.log` become `log` records (last 200 lines).
-- Each `specs/*/spec.md` becomes a `feature` record (first 60 lines).
+- Each `specs/*/spec.md` becomes a `feature` record `spec/<id>` (first 60 lines); a spec folder with only `bug.md` becomes `bug/<id>`.
 - `state.md` becomes one epic. The three state dialects found in real projects are read: `key: value`, one-line `key=value`, and Spanish `**Spec activa:**` headings.
 - Secrets are redacted. The source folder is never changed.
+- A record that already exists under the same topic and was not imported from `.sdd-skill/` (for example one an agent wrote) is kept, and the plan says so.
+- The plan reports what it did not import (`skipped`, grouped: `prompts/*`, `human/*`, `specs/*/plan.md`, ...), what it truncated or tailed in each record's note, and `hint` lines for `.gamedev/` or `.grill/` next to the source, which this command does not read. The first line says whether it was a dry run.
 
 ### Export
 

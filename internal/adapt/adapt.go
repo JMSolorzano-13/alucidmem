@@ -29,25 +29,39 @@ type Planned struct {
 	Note   string
 }
 
+// Plan kinds: record and epic are written on apply; skipped and hint are
+// report-only lines (source material that was not imported, and sibling
+// sources such as .gamedev/ that this importer does not read).
+const (
+	KindRecord  = "record"
+	KindEpic    = "epic"
+	KindSkipped = "skipped"
+	KindHint    = "hint"
+)
+
 type mapping struct {
-	file  string
-	typ   string
-	topic string
-	owner string
-	tail  bool // keep only the last LogMaxLines lines
-	split bool // one record per `## ` section (better retrieval units)
+	file    string
+	typ     string
+	topic   string
+	owner   string
+	tail    bool // keep only the last LogMaxLines lines
+	split   bool // one record per `## ` section (better retrieval units)
+	adrKeys bool // section key = ADR id found in the heading (only for the ADR file)
 }
 
+// Canonical topics match what asdd-skill expects: stack/main, arch/overview.
 var sddMap = []mapping{
-	{"context_ai.md", "architecture", "import/context_ai", "architect", false, false},
-	{"docs/constitution.md", "rule", "constitution", "architect", false, true},
-	{"baseline/TECH_STACK.md", "stack", "tech_stack", "architect", false, false},
-	{"baseline/ARCHITECTURE_ADR.md", "adr", "adr", "architect", false, true},
-	{"baseline/TECH_DEBT.md", "log", "tech_debt", "planner", true, false},
-	{"baseline/DEV_LOG.md", "log", "dev_log", "implementer", true, false},
-	{"history/decisions.log", "log", "decisions_log", "planner", true, false},
-	{"docs/agents.md", "reference", "sdd_agents", "architect", false, false},
+	{"context_ai.md", "architecture", "arch/overview", "architect", false, false, false},
+	{"docs/constitution.md", "rule", "constitution", "architect", false, true, false},
+	{"baseline/TECH_STACK.md", "stack", "stack/main", "architect", false, false, false},
+	{"baseline/ARCHITECTURE_ADR.md", "adr", "adr", "architect", false, true, true},
+	{"baseline/TECH_DEBT.md", "log", "tech_debt", "planner", true, false, false},
+	{"baseline/DEV_LOG.md", "log", "dev_log", "implementer", true, false, false},
+	{"history/decisions.log", "log", "decisions_log", "planner", true, false, false},
+	{"docs/agents.md", "reference", "sdd_agents", "architect", false, false, false},
 }
+
+const sddSourcePrefix = ".sdd-skill/"
 
 const maxBodyChars = 12000
 
@@ -61,23 +75,29 @@ func slug(s string) string {
 	return s
 }
 
-type chunk struct{ key, body string }
+type chunk struct {
+	key, body string
+	truncated bool
+}
 
 var adrRe = regexp.MustCompile(`(?i)\bADR-\d+\b`)
 
-// splitSections cuts a document at `## ` headings. The chunk key is the ADR id
-// when the heading has one, otherwise a slug of the heading.
-func splitSections(text string) []chunk {
+// splitSections cuts a document at `## ` headings. With adrKeys the chunk key
+// is the ADR id when the heading has one; otherwise (and for every other
+// document, such as the constitution) it is a slug of the heading.
+func splitSections(text string, adrKeys bool) []chunk {
 	var out []chunk
 	var cur []string
 	key := ""
 	flush := func() {
 		body := strings.TrimSpace(strings.Join(cur, "\n"))
 		if key != "" && body != "" {
+			cut := false
 			if len(body) > 3000 {
 				body = body[:3000] + "\n...[truncated on import]"
+				cut = true
 			}
-			out = append(out, chunk{key, body})
+			out = append(out, chunk{key, body, cut})
 		}
 		cur = nil
 	}
@@ -86,7 +106,7 @@ func splitSections(text string) []chunk {
 		if strings.HasPrefix(line, "## ") {
 			flush()
 			h := strings.TrimSpace(strings.TrimPrefix(line, "## "))
-			if m := adrRe.FindString(h); m != "" {
+			if m := adrRe.FindString(h); m != "" && adrKeys {
 				key = strings.ToLower(m)
 			} else {
 				key = slug(h)
@@ -105,44 +125,67 @@ func splitSections(text string) []chunk {
 	return out
 }
 
-func capBody(s string, tail bool, maxLines int) string {
+// capBody applies the tail and size caps and reports what was dropped.
+func capBody(s string, tail bool, maxLines int) (string, string) {
+	note := ""
 	if tail {
 		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 		if len(lines) > maxLines {
+			note = fmt.Sprintf("tail kept %d of %d lines", maxLines, len(lines))
 			lines = lines[len(lines)-maxLines:]
 		}
 		s = strings.Join(lines, "\n")
 	}
 	if len(s) > maxBodyChars {
+		if note != "" {
+			note += "; "
+		}
+		note += fmt.Sprintf("truncated %d to %d chars", len(s), maxBodyChars)
 		s = s[:maxBodyChars] + "\n...[truncated on import]"
 	}
-	return s
+	return s, note
 }
 
 // ImportSDD reads an .sdd-skill folder and creates records and one epic.
 // It never modifies the source. With apply=false it only reports the plan.
+// The plan also lists source files that were not imported (KindSkipped) and
+// sibling sources this importer does not read (KindHint).
+//
+// A record whose topic already exists and did not come from .sdd-skill/ (for
+// example one written by an agent) is never overwritten.
 func ImportSDD(st *store.Store, sddDir string, apply bool) ([]Planned, error) {
 	if info, err := os.Stat(sddDir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("adapt: %q is not a directory", sddDir)
 	}
 	var plan []Planned
-	emit := func(m mapping, body, src string) error {
+	consumed := map[string]bool{}
+	emit := func(m mapping, body, src, extra string) error {
 		body = strings.TrimSpace(body)
 		if body == "" {
 			return nil
 		}
-		body = capBody(body, m.tail, st.Cfg.LogMaxLines)
+		body, capNote := capBody(body, m.tail, st.Cfg.LogMaxLines)
 		cleaned := redact.Redact(body)
-		note := ""
-		if cleaned != body {
-			note = "secrets redacted"
+		notes := []string{}
+		for _, n := range []string{extra, capNote} {
+			if n != "" {
+				notes = append(notes, n)
+			}
 		}
-		p := Planned{Kind: "record", Type: m.typ, Topic: m.topic, Source: src, Tokens: rec.EstimateTokens(cleaned), Note: note}
-		plan = append(plan, p)
+		if cleaned != body {
+			notes = append(notes, "secrets redacted")
+		}
+		if old, err := st.FindByTopic(m.typ, m.topic, "project"); err != nil {
+			return err
+		} else if old != nil && !strings.HasPrefix(old.Source, sddSourcePrefix) {
+			plan = append(plan, Planned{Kind: KindSkipped, Type: m.typ, Topic: m.topic, Source: src, Note: "kept existing record (not from .sdd-skill)"})
+			return nil
+		}
+		plan = append(plan, Planned{Kind: KindRecord, Type: m.typ, Topic: m.topic, Source: src, Tokens: rec.EstimateTokens(cleaned), Note: strings.Join(notes, "; ")})
 		if !apply {
 			return nil
 		}
-		_, err := st.Save(&rec.Record{Type: m.typ, Topic: m.topic, Owner: m.owner, Source: ".sdd-skill/" + src, Body: cleaned}, store.SaveOpts{Redact: true})
+		_, err := st.Save(&rec.Record{Type: m.typ, Topic: m.topic, Owner: m.owner, Source: sddSourcePrefix + src, Body: cleaned}, store.SaveOpts{Redact: true})
 		return err
 	}
 	for _, m := range sddMap {
@@ -153,41 +196,64 @@ func ImportSDD(st *store.Store, sddDir string, apply bool) ([]Planned, error) {
 		if err != nil {
 			return nil, fmt.Errorf("adapt: read %s: %w", m.file, err)
 		}
+		consumed[m.file] = true
 		if m.split {
-			chunks := splitSections(string(data))
+			chunks := splitSections(string(data), m.adrKeys)
 			if len(chunks) >= 2 {
 				for _, c := range chunks {
 					mm := m
 					mm.topic = m.topic + "/" + c.key
-					if err := emit(mm, c.body, m.file); err != nil {
+					extra := ""
+					if c.truncated {
+						extra = "section truncated to 3000 chars"
+					}
+					if err := emit(mm, c.body, m.file, extra); err != nil {
 						return nil, err
 					}
 				}
 				continue
 			}
 		}
-		if err := emit(m, string(data), m.file); err != nil {
+		if err := emit(m, string(data), m.file, ""); err != nil {
 			return nil, err
 		}
 	}
-	specs, _ := filepath.Glob(filepath.Join(sddDir, "specs", "*", "spec.md"))
-	sort.Strings(specs)
-	for _, sp := range specs {
-		data, err := os.ReadFile(sp)
+	// One feature record per spec: spec.md as spec/<id>, or bug.md as bug/<id>
+	// when the folder is a bug record without a spec.
+	dirs, _ := filepath.Glob(filepath.Join(sddDir, "specs", "*"))
+	sort.Strings(dirs)
+	for _, d := range dirs {
+		if info, err := os.Stat(d); err != nil || !info.IsDir() {
+			continue
+		}
+		id := filepath.Base(d)
+		file, topic := "spec.md", "spec/"+id
+		if _, err := os.Stat(filepath.Join(d, file)); err != nil {
+			file, topic = "bug.md", "bug/"+id
+		}
+		path := filepath.Join(d, file)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return nil, fmt.Errorf("adapt: read %s: %w", sp, err)
+			return nil, fmt.Errorf("adapt: read %s: %w", path, err)
 		}
 		lines := strings.Split(string(data), "\n")
+		extra := ""
 		if len(lines) > 60 {
+			extra = fmt.Sprintf("first 60 of %d lines", len(lines))
 			lines = lines[:60]
 		}
-		id := filepath.Base(filepath.Dir(sp))
-		rel, _ := filepath.Rel(sddDir, sp)
-		if err := emit(mapping{typ: "feature", topic: "spec/" + id, owner: "planner"}, strings.Join(lines, "\n"), filepath.ToSlash(rel)); err != nil {
+		rel, _ := filepath.Rel(sddDir, path)
+		rel = filepath.ToSlash(rel)
+		consumed[rel] = true
+		if err := emit(mapping{typ: "feature", topic: topic, owner: "planner"}, strings.Join(lines, "\n"), rel, extra); err != nil {
 			return nil, err
 		}
 	}
 	if data, err := os.ReadFile(filepath.Join(sddDir, "state.md")); err == nil {
+		consumed["state.md"] = true
 		in, p := epicFromState(string(data))
 		plan = append(plan, p)
 		if apply {
@@ -196,7 +262,58 @@ func ImportSDD(st *store.Store, sddDir string, apply bool) ([]Planned, error) {
 			}
 		}
 	}
+	plan = append(plan, skippedFiles(sddDir, consumed)...)
+	plan = append(plan, siblingHints(sddDir)...)
 	return plan, nil
+}
+
+// skippedFiles groups source files that no mapping read (prompts, human
+// summaries, plan/tasks/checklist, other logs) into one line per group.
+func skippedFiles(sddDir string, consumed map[string]bool) []Planned {
+	groups := map[string]int{}
+	_ = filepath.WalkDir(sddDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() == ".DS_Store" {
+			return nil
+		}
+		rel, _ := filepath.Rel(sddDir, path)
+		rel = filepath.ToSlash(rel)
+		if consumed[rel] {
+			return nil
+		}
+		parts := strings.Split(rel, "/")
+		switch {
+		case parts[0] == "specs" && len(parts) == 3:
+			groups["specs/*/"+parts[2]]++
+		case len(parts) > 1:
+			groups[parts[0]+"/*"]++
+		default:
+			groups[rel]++
+		}
+		return nil
+	})
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]Planned, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, Planned{Kind: KindSkipped, Topic: k, Note: fmt.Sprintf("%d file(s) not imported", groups[k])})
+	}
+	return out
+}
+
+// siblingHints reports other spec-driven folders next to .sdd-skill/ whose
+// content this importer does not read and which may be newer.
+func siblingHints(sddDir string) []Planned {
+	parent := filepath.Dir(filepath.Clean(sddDir))
+	var out []Planned
+	for _, name := range []string{".gamedev", ".grill"} {
+		if info, err := os.Stat(filepath.Join(parent, name)); err == nil && info.IsDir() {
+			out = append(out, Planned{Kind: KindHint, Topic: name, Note: "present, not imported by import sdd; may hold newer state"})
+		}
+	}
+	return out
 }
 
 var pairRe = regexp.MustCompile(`(\w+)=("[^"]*"|\S+)`)
@@ -273,7 +390,7 @@ func epicFromState(text string) (store.HandoffInput, Planned) {
 	for _, n := range notes {
 		in.Decisions = append(in.Decisions, cut(redact.Redact(n), 160))
 	}
-	return in, Planned{Kind: "epic", Topic: name, Source: "state.md", Note: "status=" + status}
+	return in, Planned{Kind: KindEpic, Topic: name, Source: "state.md", Note: "status=" + status}
 }
 
 func cut(s string, n int) string {
